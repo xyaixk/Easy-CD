@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.InOrder;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
@@ -17,6 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -28,15 +33,26 @@ class DockerServiceConvergenceMonitorTest {
     @Mock
     private SshExecutor sshExecutor;
 
+    @Mock
+    private DockerFailureDiagnosticsCollector diagnostics;
+
     private DockerServiceConvergenceMonitor monitor;
 
     @BeforeEach
     void setUp() {
-        monitor = new DockerServiceConvergenceMonitor(sshExecutor);
+        monitor = new DockerServiceConvergenceMonitor(sshExecutor, diagnostics);
         ReflectionTestUtils.setField(monitor, "convergenceTimeoutMs", 100);
         ReflectionTestUtils.setField(monitor, "compensationTimeoutMs", 100);
         ReflectionTestUtils.setField(monitor, "pollIntervalMs", 1);
         ReflectionTestUtils.setField(monitor, "maxTaskFailures", 3);
+    }
+
+    @Test
+    void failedQueryDoesNotProveServiceWasRemoved() {
+        ReflectionTestUtils.setField(monitor, "compensationTimeoutMs", 1);
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt()))
+                .thenReturn(new SshResult(1, "", "permission denied"));
+        assertFalse(monitor.awaitRemoval(hosts(), SERVICE));
     }
 
     @Test
@@ -57,6 +73,7 @@ class DockerServiceConvergenceMonitorTest {
                 hosts(), SERVICE, IMAGE, "registry.example.com/team/api:old", Collections.emptySet());
 
         assertTrue(result.isSuccess());
+        verifyNoInteractions(diagnostics);
     }
 
     @Test
@@ -104,6 +121,10 @@ class DockerServiceConvergenceMonitorTest {
 
         assertFalse(result.isSuccess());
         assertTrue(result.isRolledBack());
+        InOrder order = inOrder(sshExecutor, diagnostics);
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ls"), anyInt());
+        order.verify(diagnostics).collect(anyList(), eq(SERVICE), eq(IMAGE), eq(Collections.emptySet()), anyString());
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service inspect"), anyInt());
     }
 
     private java.util.List<SshHost> hosts() {

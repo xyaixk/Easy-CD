@@ -38,6 +38,12 @@ deploy:
   compensation-timeout-ms: 300000
   status-poll-interval-ms: 2000
   max-task-failures: 3
+  diagnostics:
+    enabled: true
+    task-timeout-ms: 10000
+    log-timeout-ms: 15000
+    log-tail: 200
+    max-log-length: 100000
 
 # 监控采集配置
 monitor:

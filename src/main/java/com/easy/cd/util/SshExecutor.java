@@ -1,5 +1,6 @@
 package com.easy.cd.util;
 
+import com.easy.cd.deploy.queue.DeployLogSanitizer;
 import com.easy.cd.deploy.queue.TaskLogContext;
 import com.jcraft.jsch.*;
 import lombok.extern.slf4j.Slf4j;
@@ -140,9 +141,11 @@ public class SshExecutor {
         if (command == null) return;
         String hostKey = host != null ? host.getKey() : "?";
         if (isPollingCommand(command)) {
-            log.debug("SSH> [{}] {}", hostKey, command);
+            if (log.isDebugEnabled()) {
+                log.debug("SSH> [{}] {}", hostKey, DeployLogSanitizer.mask(command));
+            }
         } else {
-            log.info("SSH> [{}] {}", hostKey, command);
+            log.info("SSH> [{}] {}", hostKey, DeployLogSanitizer.mask(command));
         }
     }
 
@@ -223,7 +226,7 @@ public class SshExecutor {
                     break;
                 }
                 if (System.currentTimeMillis() - startTime > timeoutMs) {
-                    log.warn("SSH命令执行超时 ({}ms): {}", timeoutMs, command);
+                    log.warn("SSH命令执行超时 ({}ms): {}", timeoutMs, DeployLogSanitizer.mask(command));
                     timedOut = true;
                     break;
                 }
@@ -244,7 +247,7 @@ public class SshExecutor {
                             appendError(stderr, "SSH命令结束但未返回退出码"));
                 } else {
                     if (exitCode != 0) {
-                        log.debug("SSH命令退出码非零: exitCode={}, cmd={}, stderr={}", exitCode, command, stderr);
+                        log.debug("SSH命令退出码非零: exitCode={}, cmd={}", exitCode, DeployLogSanitizer.mask(command));
                     }
                     sshResult = new SshResult(exitCode, stdout, stderr);
                 }
@@ -266,7 +269,8 @@ public class SshExecutor {
             }
             return failResult;
         } catch (Exception e) {
-            log.warn("SSH命令执行失败: host={}, cmd={}, error={}", host.getKey(), command, e.getMessage());
+            log.warn("SSH命令执行失败: host={}, cmd={}, error={}", host.getKey(),
+                    DeployLogSanitizer.mask(command), DeployLogSanitizer.mask(e.getMessage()));
             // 连接异常时移除缓存的 Session
             invalidateSession(host);
             SshResult failResult = commandStarted
@@ -434,7 +438,7 @@ public class SshExecutor {
                     break;
                 }
                 if (overallTimeoutMs > 0 && System.currentTimeMillis() - startTime > overallTimeoutMs) {
-                    log.warn("SSH 流式命令超时 ({}ms): {}", overallTimeoutMs, command);
+                    log.warn("SSH 流式命令超时 ({}ms): {}", overallTimeoutMs, DeployLogSanitizer.mask(command));
                     break;
                 }
                 Thread.sleep(50);

@@ -10,12 +10,46 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class DeployTaskQueueServiceTest {
+
+    @Test
+    void finalWriteRetainsSanitizedSnapshotWhenIncrementalWritesFail() {
+        DeployTaskMapper mapper = mock(DeployTaskMapper.class);
+        DeployTask task = task("CREATE");
+        when(mapper.selectById(41L)).thenReturn(task);
+        List<String> writes = new ArrayList<>();
+        when(mapper.updateById(any(DeployTask.class))).thenAnswer(call -> {
+            DeployTask patch = call.getArgument(0);
+            if (patch.getStatus() == null) {
+                writes.add(patch.getCommandLog());
+                return 0;
+            }
+            return 1;
+        });
+        DeployTaskQueueService queue = new DeployTaskQueueService(mapper,
+                mock(ServiceStatusSyncService.class), new DeployTaskLogService(mapper));
+        queue.runTask(41L, () -> {
+            TaskLogContext.saveDiagnostics("worker-01\n--env 'DB_PASSWORD=secret with spaces'\n");
+            TaskLogContext.append("[补偿状态] 已删除");
+            throw new IllegalStateException("未收敛");
+        });
+
+        assertEquals(3, writes.size());
+        assertTrue(writes.stream().noneMatch(s -> s.contains("secret") || s.contains("spaces")));
+        assertEquals("FAILED", task.getStatus());
+        assertEquals("未收敛", task.getErrorMsg());
+        assertTrue(task.getCommandLog().contains("worker-01"));
+        assertTrue(task.getCommandLog().contains("持久化失败"));
+        assertTrue(task.getCommandLog().contains("已删除"));
+        assertFalse(TaskLogContext.active());
+    }
 
     @Test
     void refreshesServiceBeforePublishingSuccessfulTerminalState() {
@@ -36,7 +70,7 @@ class DeployTaskQueueServiceTest {
             return null;
         }).when(statusSyncService).refreshAfterTask("UPDATE", 9L, true);
 
-        DeployTaskQueueService queueService = new DeployTaskQueueService(mapper, statusSyncService);
+        DeployTaskQueueService queueService = new DeployTaskQueueService(mapper, statusSyncService, new DeployTaskLogService(mapper));
         queueService.runTask(41L, () -> events.add("action"));
 
         assertEquals(Arrays.asList("db:RUNNING", "action", "sync:true", "db:SUCCESS"), events);
@@ -61,7 +95,7 @@ class DeployTaskQueueServiceTest {
             return null;
         }).when(statusSyncService).refreshAfterTask("ROLLBACK", 9L, false);
 
-        DeployTaskQueueService queueService = new DeployTaskQueueService(mapper, statusSyncService);
+        DeployTaskQueueService queueService = new DeployTaskQueueService(mapper, statusSyncService, new DeployTaskLogService(mapper));
         queueService.runTask(41L, () -> {
             events.add("action");
             throw new IllegalStateException("deployment failed");
@@ -82,7 +116,7 @@ class DeployTaskQueueServiceTest {
             throw new IllegalStateException("status unavailable");
         }).when(statusSyncService).refreshAfterTask("UPDATE", 9L, true);
 
-        DeployTaskQueueService queueService = new DeployTaskQueueService(mapper, statusSyncService);
+        DeployTaskQueueService queueService = new DeployTaskQueueService(mapper, statusSyncService, new DeployTaskLogService(mapper));
         queueService.runTask(41L, () -> { });
 
         assertEquals(DeployTaskQueueService.STATUS_SUCCESS, task.getStatus());

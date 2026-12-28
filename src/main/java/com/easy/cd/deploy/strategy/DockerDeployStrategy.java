@@ -7,6 +7,8 @@ import com.alibaba.fastjson.TypeReference;
 import com.easy.cd.deploy.DeployStrategy;
 import com.easy.cd.deploy.model.DeployRequest;
 import com.easy.cd.deploy.model.DeployResult;
+import com.easy.cd.deploy.queue.DeployLogSanitizer;
+import com.easy.cd.deploy.queue.TaskLogContext;
 import com.easy.cd.deploy.util.DockerParamsExtractor;
 import com.easy.cd.dto.ImageVersionDTO;
 import com.easy.cd.dto.ServiceStatusInfo;
@@ -31,6 +33,7 @@ import org.springframework.web.client.RestTemplate;
 import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 
 /**
  * Docker Swarm 部署策略实现（SSH + Docker CLI 版）
@@ -644,7 +647,7 @@ public class DockerDeployStrategy implements DeployStrategy {
                 convergenceMonitor.awaitDeployment(sshHosts, serviceName, imageName,
                         null, Collections.emptySet());
         if (!convergence.isSuccess()) {
-            String compensation = removeFailedService(sshHosts, serviceName);
+            String compensation = compensate("删除失败服务", () -> removeFailedService(sshHosts, serviceName));
             throw new RuntimeException("服务创建未收敛: " + convergence.getMessage() + "；" + compensation);
         }
     }
@@ -708,7 +711,7 @@ public class DockerDeployStrategy implements DeployStrategy {
             throw new RuntimeException("服务更新未收敛: " + convergence.getMessage());
         }
 
-        String compensation = rollbackFailedUpdate(sshHosts, serviceName, currentImage);
+        String compensation = compensate("回滚服务", () -> rollbackFailedUpdate(sshHosts, serviceName, currentImage));
         throw new RuntimeException("服务更新未收敛: " + convergence.getMessage() + "；" + compensation);
     }
 
@@ -721,6 +724,15 @@ public class DockerDeployStrategy implements DeployStrategy {
         }
     }
 
+    private String compensate(String operation, Supplier<String> action) {
+        TaskLogContext.append("[执行失败补偿] " + operation);
+        try {
+            return DeployLogSanitizer.mask(action.get());
+        } catch (RuntimeException e) {
+            return operation + "异常: " + DeployLogSanitizer.mask(e.getMessage());
+        }
+    }
+
     private String removeFailedService(List<SshHost> sshHosts, String serviceName) {
         SshResult remove = sshExecutor.executeCommandWithFailover(
                 sshHosts, "docker service rm " + serviceName, writeSshTimeoutMs);
@@ -728,7 +740,7 @@ public class DockerDeployStrategy implements DeployStrategy {
         if (removed) {
             return "已删除失败服务";
         }
-        return "删除失败服务未完成: " + commandError(remove);
+        return "删除失败服务未完成: " + (remove != null && remove.isSuccess() ? "未确认服务已删除" : commandError(remove));
     }
 
     private String rollbackFailedUpdate(List<SshHost> sshHosts, String serviceName, String previousImage) {

@@ -42,6 +42,7 @@ public class DeployTaskQueueService {
 
     private final DeployTaskMapper deployTaskMapper;
     private final ServiceStatusSyncService serviceStatusSyncService;
+    private final DeployTaskLogService taskLogService;
 
     /** 每环境一个单线程执行器，懒创建 */
     private final ConcurrentHashMap<Long, ExecutorService> executors = new ConcurrentHashMap<>();
@@ -114,12 +115,7 @@ public class DeployTaskQueueService {
         deployTaskMapper.updateById(task);
 
         // 每条 SSH 命令完成后增量刷 command_log，前端轮询可实时看到输出
-        TaskLogContext context = new TaskLogContext(logContent -> {
-            DeployTask patch = new DeployTask();
-            patch.setId(taskId);
-            patch.setCommandLog(logContent);
-            deployTaskMapper.updateById(patch);
-        });
+        TaskLogContext context = new TaskLogContext(content -> taskLogService.saveCommandLog(taskId, content));
         TaskLogContext.bind(context);
         try {
             action.run();
@@ -127,7 +123,7 @@ public class DeployTaskQueueService {
             log.info("部署任务执行成功: taskId={}, type={}, service={}", taskId, task.getTaskType(), task.getServiceName());
         } catch (Exception e) {
             task.setStatus(STATUS_FAILED);
-            task.setErrorMsg(abbreviate(e.getMessage()));
+            task.setErrorMsg(abbreviate(DeployLogSanitizer.mask(e.getMessage())));
             TaskLogContext.append("[任务失败] " + e.getMessage());
             log.error("部署任务执行失败: taskId={}, type={}, service={}", taskId, task.getTaskType(), task.getServiceName(), e);
         } finally {

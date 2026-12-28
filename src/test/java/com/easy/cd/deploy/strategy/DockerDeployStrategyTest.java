@@ -2,6 +2,7 @@ package com.easy.cd.deploy.strategy;
 
 import com.easy.cd.deploy.model.DeployRequest;
 import com.easy.cd.deploy.model.DeployResult;
+import com.easy.cd.deploy.queue.TaskLogContext;
 import com.easy.cd.entity.Environment;
 import com.easy.cd.mapper.EnvironmentMapper;
 import com.easy.cd.mapper.ServiceMapper;
@@ -11,15 +12,25 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import org.mockito.InOrder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -42,6 +53,9 @@ class DockerDeployStrategyTest {
 
     @Mock
     private DockerServiceConvergenceMonitor convergenceMonitor;
+
+    @Mock
+    private Consumer<String> logWriter;
 
     private DockerDeployStrategy strategy;
 
@@ -224,6 +238,104 @@ class DockerDeployStrategyTest {
         assertTrue(result.getMessage().contains("已回滚到原服务版本"));
         verify(sshExecutor).executeCommandWithFailover(anyList(),
                 eq("docker service update --rollback --detach " + SERVICE_NAME), anyInt());
+    }
+
+    @Test
+    void commitsSnapshotBeforeRemovalAndChecksRemoval() {
+        prepareFailedDeployment(false);
+        DeployResult result = deployWithLog(createRequest(), logWriter);
+
+        assertFalse(result.getSuccess());
+        assertTrue(result.getMessage().contains("已删除失败服务"));
+        InOrder order = inOrder(sshExecutor, logWriter);
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), eq(10000));
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), eq(15000));
+        order.verify(logWriter).accept(argThat(this::isInitialSnapshot));
+        order.verify(sshExecutor).executeCommandWithFailover(anyList(), eq("docker service rm api"), anyInt());
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), contains("{{.Name}}"), anyInt());
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void retriesThenLogsOnlySanitizedSnapshotAndStillRemovesService(CapturedOutput output) {
+        prepareFailedDeployment(false);
+        AtomicInteger attempts = new AtomicInteger();
+        DeployResult result = deployWithLog(createRequest(), content -> {
+            if (content.contains("startup error")) {
+                attempts.incrementAndGet();
+                throw new IllegalStateException("db unavailable");
+            }
+        });
+
+        assertEquals(3, attempts.get());
+        assertTrue(result.getMessage().contains("已删除失败服务"));
+        assertTrue(output.getOut().contains("startup error"));
+        assertFalse(output.getOut().contains("secret-value"));
+    }
+
+    @Test
+    void keepsOriginalReasonWhenRemovalThrows() {
+        prepareFailedDeployment(false);
+        when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker service rm api"), anyInt()))
+                .thenThrow(new IllegalStateException("manager disconnected"));
+        DeployResult result = deployWithLog(createRequest(), logWriter);
+        assertTrue(result.getMessage().contains("已暂停"));
+        assertTrue(result.getMessage().contains("manager disconnected"));
+    }
+
+    @Test
+    void persistsNewTaskDiagnosticsBeforeRollingBackUpdate() {
+        prepareFailedDeployment(true);
+        DeployResult result = deployWithLog(updateRequest(), logWriter);
+
+        assertFalse(result.getSuccess());
+        assertTrue(result.getMessage().contains("已回滚到原服务版本"));
+        InOrder order = inOrder(sshExecutor, logWriter);
+        order.verify(logWriter).accept(argThat(this::isInitialSnapshot));
+        order.verify(sshExecutor).executeCommandWithFailover(anyList(),
+                eq("docker service update --rollback --detach api"), anyInt());
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service rm "), anyInt());
+    }
+
+    // 增量写入的是完整缓冲区，后续补偿进度也包含故障现场。
+    private boolean isInitialSnapshot(String content) {
+        return content.contains("worker-01") && content.contains("startup error")
+                && content.endsWith("故障采集结束 ==========\n");
+    }
+
+    private DeployResult deployWithLog(DeployRequest request, Consumer<String> writer) {
+        TaskLogContext.bind(new TaskLogContext(writer));
+        try {
+            return strategy.deploy(request);
+        } finally {
+            TaskLogContext.unbind();
+        }
+    }
+
+    private void prepareFailedDeployment(boolean update) {
+        DockerServiceConvergenceMonitor monitor = new DockerServiceConvergenceMonitor(
+                sshExecutor, new DockerFailureDiagnosticsCollector(sshExecutor));
+        strategy = new DockerDeployStrategy(environmentMapper, serviceMapper, sshExecutor, monitor);
+        String oldImage = "registry.example.com/team/api:old";
+        when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
+                .thenReturn(update ? success("id") : failure("not found"));
+        if (update) {
+            when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand()))).thenReturn(success(inspectJson()));
+            when(sshExecutor.executeCommandWithFailover(anyList(), eq(currentImageCommand()))).thenReturn(success(oldImage));
+        }
+        when(sshExecutor.executeCommandWithFailover(anyList(), startsWith("docker "), anyInt())).thenReturn(success("ok"));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service inspect "), anyInt()))
+                .thenReturn(success("{\"UpdateStatus\":{\"State\":\"paused\"}}"),
+                        update ? success("{\"Spec\":{\"TaskTemplate\":{\"ContainerSpec\":{\"Image\":\""
+                                + oldImage + "\"}}}}") : failure("not found"));
+        SshResult serviceRow = success("{\"Name\":\"api\",\"Replicas\":\"1/1\"}");
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ls "), anyInt()))
+                .thenReturn(serviceRow, update ? serviceRow : success(""));
+        SshResult task = success("{\"ID\":\"new\",\"Node\":\"worker-01\",\"Error\":\"exit 1\"}");
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), anyInt()))
+                .thenReturn(update ? success("{\"ID\":\"old\"}") : task, task);
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), anyInt()))
+                .thenReturn(success("startup error password=secret-value"));
     }
 
     private DeployRequest createRequest() {

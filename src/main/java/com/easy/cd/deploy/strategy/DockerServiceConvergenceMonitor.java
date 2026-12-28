@@ -2,6 +2,7 @@ package com.easy.cd.deploy.strategy;
 
 import com.alibaba.fastjson.JSON;
 import com.alibaba.fastjson.JSONObject;
+import com.easy.cd.deploy.queue.DeployLogSanitizer;
 import com.easy.cd.deploy.queue.TaskLogContext;
 import com.easy.cd.util.SshExecutor;
 import com.easy.cd.util.SshExecutor.SshHost;
@@ -11,6 +12,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -28,6 +30,7 @@ public class DockerServiceConvergenceMonitor {
     private static final int POLL_COMMAND_TIMEOUT_MS = 30_000;
 
     private final SshExecutor sshExecutor;
+    private final DockerFailureDiagnosticsCollector diagnostics;
 
     @Value("${deploy.convergence-timeout-ms:300000}")
     private int convergenceTimeoutMs;
@@ -55,31 +58,50 @@ public class DockerServiceConvergenceMonitor {
         Set<String> baseline = baselineTaskIds == null
                 ? Collections.<String>emptySet()
                 : new HashSet<>(baselineTaskIds);
-        return awaitState(hosts, serviceName, expectedImage, rollbackImage, baseline,
+        ConvergenceResult deployment = awaitState(hosts, serviceName, expectedImage, baseline,
                 convergenceTimeoutMs, false);
+        if (deployment.isSuccess()) {
+            return deployment;
+        }
+
+        // 自动回滚可能很快替换失败的 Task，先保存现场再等待旧版本恢复。
+        diagnostics.collect(hosts, serviceName, expectedImage, baseline, deployment.getMessage());
+        if (deployment.outcome != ConvergenceResult.Outcome.ROLLBACK_DETECTED) {
+            return deployment;
+        }
+        if (rollbackImage == null) {
+            return ConvergenceResult.failed("服务进入回滚状态，但缺少原镜像信息");
+        }
+        ConvergenceResult rollback = awaitRollback(hosts, serviceName, rollbackImage);
+        return rollback.isSuccess()
+                ? ConvergenceResult.rolledBack("新版本部署失败，Swarm 已自动回滚: " + rollback.getMessage())
+                : ConvergenceResult.failed("新版本部署失败，自动回滚未完成: " + rollback.getMessage());
     }
 
     public ConvergenceResult awaitRollback(List<SshHost> hosts, String serviceName, String expectedImage) {
-        return awaitState(hosts, serviceName, expectedImage, null, Collections.<String>emptySet(),
+        return awaitState(hosts, serviceName, expectedImage, Collections.<String>emptySet(),
                 compensationTimeoutMs, true);
     }
 
     public boolean awaitRemoval(List<SshHost> hosts, String serviceName) {
         long deadline = deadlineAfter(compensationTimeoutMs);
+        String command = "docker service ls --filter name=" + serviceName + " --format '{{.Name}}'";
         while (true) {
-            SshResult result = executeQuiet(hosts, inspectCommand(serviceName));
-            if (!result.isSuccess() && !result.isConnectionFailure() && !result.isTimeout()) {
+            SshResult result = executeQuiet(hosts, command);
+            if (result.isSuccess() && (!result.hasOutput()
+                    || !Arrays.asList(result.getStdout().trim().split("\\r?\\n")).contains(serviceName))) {
                 TaskLogContext.append("[补偿状态] 失败服务已删除: " + serviceName);
                 return true;
             }
             if (System.currentTimeMillis() >= deadline || !sleepUntilNextPoll(deadline)) {
+                TaskLogContext.append("[补偿状态] 删除未确认: " + (result.isSuccess() ? serviceName : commandError(result)));
                 return false;
             }
         }
     }
 
     private ConvergenceResult awaitState(List<SshHost> hosts, String serviceName,
-                                         String expectedImage, String rollbackImage,
+                                         String expectedImage,
                                          Set<String> baselineTaskIds, int timeoutMs,
                                          boolean rollbackPhase) {
         long deadline = deadlineAfter(timeoutMs);
@@ -99,16 +121,8 @@ public class DockerServiceConvergenceMonitor {
                 }
 
                 if (!rollbackPhase && isRollbackState(updateState)) {
-                    if (rollbackImage == null) {
-                        return ConvergenceResult.failed("服务进入回滚状态，但缺少原镜像信息");
-                    }
-                    ConvergenceResult rollbackResult = awaitRollback(hosts, serviceName, rollbackImage);
-                    if (rollbackResult.isSuccess()) {
-                        return ConvergenceResult.rolledBack("新版本部署失败，Swarm 已自动回滚: "
-                                + rollbackResult.getMessage());
-                    }
-                    return ConvergenceResult.failed("新版本部署失败，自动回滚未完成: "
-                            + rollbackResult.getMessage());
+                    return new ConvergenceResult(ConvergenceResult.Outcome.ROLLBACK_DETECTED,
+                            "检测到 Swarm 自动回滚: " + updateState + errorSuffix(lastTaskError));
                 }
 
                 if (rollbackPhase && "rollback_paused".equals(updateState)) {
@@ -352,34 +366,33 @@ public class DockerServiceConvergenceMonitor {
     }
 
     public static final class ConvergenceResult {
-        private final boolean success;
-        private final boolean rolledBack;
+        private enum Outcome { CONVERGED, FAILED, ROLLBACK_DETECTED, ROLLED_BACK }
+        private final Outcome outcome;
         private final String message;
 
-        private ConvergenceResult(boolean success, boolean rolledBack, String message) {
-            this.success = success;
-            this.rolledBack = rolledBack;
-            this.message = message;
+        private ConvergenceResult(Outcome outcome, String message) {
+            this.outcome = outcome;
+            this.message = DeployLogSanitizer.mask(message);
         }
 
         public static ConvergenceResult converged(String message) {
-            return new ConvergenceResult(true, false, message);
+            return new ConvergenceResult(Outcome.CONVERGED, message);
         }
 
         public static ConvergenceResult failed(String message) {
-            return new ConvergenceResult(false, false, message);
+            return new ConvergenceResult(Outcome.FAILED, message);
         }
 
         public static ConvergenceResult rolledBack(String message) {
-            return new ConvergenceResult(false, true, message);
+            return new ConvergenceResult(Outcome.ROLLED_BACK, message);
         }
 
         public boolean isSuccess() {
-            return success;
+            return outcome == Outcome.CONVERGED;
         }
 
         public boolean isRolledBack() {
-            return rolledBack;
+            return outcome == Outcome.ROLLED_BACK;
         }
 
         public String getMessage() {
