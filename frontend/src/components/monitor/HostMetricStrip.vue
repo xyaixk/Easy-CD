@@ -16,6 +16,7 @@ const props = defineProps({
 const emit = defineEmits(['host-click', 'ssh'])
 
 const hosts = ref([])
+defineExpose({ orderedHosts: hosts })
 const collapsed = ref(false)
 const loading = ref(false)
 const blockingLoading = ref(false)

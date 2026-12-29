@@ -1,13 +1,10 @@
 <script setup>
-import { ref, computed, watch, onUnmounted, defineAsyncComponent } from 'vue'
+import { ref, computed, watch, onUnmounted } from 'vue'
 import { getServiceReplicas } from '@/api/service'
 import { enrichWithMockMetrics } from '@/api/monitor'
 import LogViewerDialog from './LogViewerDialog.vue'
 import SparkLine from './monitor/SparkLine.vue'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
-
-// 终端组件按需加载（xterm 体积大，拆到独立 chunk）
-const TerminalDialog = defineAsyncComponent(() => import('./TerminalDialog.vue'))
 
 const props = defineProps({
   visible: {
@@ -26,7 +23,7 @@ const props = defineProps({
 
 useBodyScrollLock(() => props.visible)
 
-const emit = defineEmits(['update:visible'])
+const emit = defineEmits(['update:visible', 'open-terminal'])
 
 // 副本列表数据
 const replicas = ref([])
@@ -49,16 +46,6 @@ const setRange = (replica, range) => {
 // 日志查看对话框
 const showLogViewer = ref(false)
 const selectedReplica = ref(null)
-
-// Web 终端对话框（进入容器）
-const showTerminal = ref(false)
-const terminalReplica = ref(null)
-
-watch(() => props.readOnly, (readOnly) => {
-  if (!readOnly) return
-  showTerminal.value = false
-  terminalReplica.value = null
-})
 
 // Docker 运行参数展开状态（默认收起）
 const showDockerParams = ref(false)
@@ -194,18 +181,6 @@ const currentGroup = computed(() =>
 let refreshTimer = null
 const REFRESH_INTERVAL = 10000 // 10秒刷新一次
 
-// 监听对话框显示状态
-watch(() => props.visible, (val) => {
-  if (val) {
-    showDockerParams.value = false
-    activeParamGroup.value = ''
-    loadReplicas()
-    startAutoRefresh()
-  } else {
-    stopAutoRefresh()
-  }
-})
-
 // 加载副本列表数据
 const loadReplicas = async () => {
   if (!props.service?.id) return
@@ -254,6 +229,18 @@ const stopAutoRefresh = () => {
     refreshTimer = null
   }
 }
+
+// 监听对话框显示状态
+watch(() => props.visible, (val) => {
+  if (val) {
+    showDockerParams.value = false
+    activeParamGroup.value = ''
+    loadReplicas()
+    startAutoRefresh()
+  } else {
+    stopAutoRefresh()
+  }
+}, { immediate: true })
 
 const handleClose = () => {
   emit('update:visible', false)
@@ -316,8 +303,8 @@ const canEnterContainer = (replica) =>
 
 const handleEnterContainer = (replica) => {
   if (!canEnterContainer(replica)) return
-  terminalReplica.value = replica
-  showTerminal.value = true
+  emit('open-terminal', { serviceId: props.service.id, replica })
+  handleClose()
 }
 
 // 字节格式化：<1024 => B，后面 KB/MB/GB，保留1 位小数
@@ -597,15 +584,6 @@ onUnmounted(() => {
       :replica="selectedReplica || {}"
       :service-id="service.id"
       @update:visible="showLogViewer = $event"
-    />
-
-    <!-- Web 终端（进入容器） -->
-    <TerminalDialog
-      v-if="service?.id != null"
-      :visible="showTerminal && !readOnly"
-      :service-id="service.id"
-      :replica="terminalReplica || {}"
-      @update:visible="showTerminal = $event"
     />
   </Teleport>
 </template>

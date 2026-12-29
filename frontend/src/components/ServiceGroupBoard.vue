@@ -717,7 +717,7 @@ onUnmounted(() => {
 .layout-saving-hint {
   position: fixed;
   right: 1.5rem;
-  bottom: 1.5rem;
+  bottom: calc(1.5rem + var(--terminal-height, 0px));
   z-index: 10;
   padding: 0.6rem 0.85rem;
   color: var(--text-secondary);

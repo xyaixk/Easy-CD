@@ -6,13 +6,13 @@ import ServiceGroupBoard from './components/ServiceGroupBoard.vue'
 import ServiceGroupDialog from './components/ServiceGroupDialog.vue'
 import EnvDialog from './components/EnvDialog.vue'
 import ServiceDialog from './components/ServiceDialog.vue'
-import ReplicasDialog from './components/ReplicasDialog.vue'
 import ConfigDialog from './components/ConfigDialog.vue'
 import LoginDialog from './components/LoginDialog.vue'
 import LogsPage from './components/log/LogsPage.vue'
 import TaskDrawer from './components/TaskDrawer.vue'
 import HostMetricStrip from './components/monitor/HostMetricStrip.vue'
 import HostDetailDialog from './components/monitor/HostDetailDialog.vue'
+import TerminalDock from './components/TerminalDock.vue'
 import toast from '@/utils/toast'
 import { listEnvironments, addEnvironment as addEnvApi, deleteEnvironment as deleteEnvApi, updateEnvironment as updateEnvApi } from '@/api/environment'
 import { login as loginApi, logout as logoutApi, getCurrentUser as getCurrentUserApi } from '@/api/auth'
@@ -45,7 +45,6 @@ import { enrichServiceMetrics } from '@/api/monitor'
 import { applyServiceLayout } from '@/utils/serviceLayout'
 import { mapServiceDetail, removeServiceCard, upsertServiceCard } from '@/utils/serviceCardState'
 import { useMinimumVisible } from '@/composables/useMinimumVisible'
-import { isHostInEnvironment } from '@/utils/hostTerminal'
 
 // 环境列表
 const environments = ref([])
@@ -99,6 +98,7 @@ const deleteGroupConfirmMessage = computed(() => {
 })
 
 // 显示副本对话框
+const ReplicasDialog = defineAsyncComponent(() => import('./components/ReplicasDialog.vue'))
 const showReplicasDialog = ref(false)
 const selectedService = ref(null)
 
@@ -171,16 +171,21 @@ const onTaskSubmitted = (taskId, message, taskContext = null) => {
 // 宿主机详情弹窗
 const showHostDetail = ref(false)
 const selectedHost = ref(null)
-const TerminalDialog = defineAsyncComponent(() => import('./components/TerminalDialog.vue'))
-const terminalHost = ref(null)
+const hostStrip = ref(null)
+const terminalDock = ref(null)
+const terminalHeight = ref('0px')
+const terminalScope = ref(0)
 
-const openHostTerminal = (host) => {
-  if (!canOpenHostTerminal.value || currentUser.value.token !== getToken()) return
-  if (!host?.id || !isHostInEnvironment(host, selectedEnv.value)) return
-  terminalHost.value = host
+const openHostTerminal = host => {
+  if (terminalDock.value?.open({ host })) showHostDetail.value = false
 }
 
-watch(currentUser, () => { terminalHost.value = null })
+// 销毁旧作用域的全部终端，包括收起、非活动和正在连接的页签。
+watch([currentUser, selectedEnv], () => {
+  terminalScope.value++
+  showReplicasDialog.value = false
+  selectedService.value = null
+})
 
 const handleHostClick = (host) => {
   selectedHost.value = host
@@ -604,7 +609,6 @@ const stopAutoRefresh = () => {
 
 // 监听环境切换，重新加载服务列表并缓存选中的环境
 watch(selectedEnv, (newEnvId) => {
-  terminalHost.value = null
   showHostDetail.value = false
   selectedHost.value = null
   // 立即移除旧环境数据；环境切换不能被拖拽/布局保存的刷新保护跳过
@@ -951,7 +955,7 @@ const handleConfirmService = async (serviceData) => {
 </script>
 
 <template>
-  <div class="app-container">
+  <div class="app-container" :style="{ '--terminal-height': terminalHeight }">
     <AppHeader 
       v-show="activeView === 'deploy'"
       :environments="environments"
@@ -977,6 +981,7 @@ const handleConfirmService = async (serviceData) => {
         aria-label="运行状态"
       >
         <HostMetricStrip
+          ref="hostStrip"
           :environment-id="selectedEnv"
           :can-ssh="canOpenHostTerminal"
           @ssh="openHostTerminal"
@@ -1161,9 +1166,12 @@ const handleConfirmService = async (serviceData) => {
     
     <!-- 副本对话框 -->
     <ReplicasDialog
+      v-if="selectedService"
+      :key="selectedService.id"
       :visible="showReplicasDialog"
-      :service="selectedService || {}"
+      :service="selectedService"
       :read-only="selectedServiceReadOnly"
+      @open-terminal="terminalDock?.open($event)"
       @update:visible="showReplicasDialog = $event"
     />
     
@@ -1191,22 +1199,25 @@ const handleConfirmService = async (serviceData) => {
       @update:visible="showHostDetail = $event"
     />
 
-    <TerminalDialog
-      v-if="terminalHost && canOpenHostTerminal"
-      :key="terminalHost.id"
-      :host="terminalHost"
-      :host-token="currentUser.token"
-      visible
+    <TerminalDock
+      :key="terminalScope"
+      ref="terminalDock"
+      :visible="activeView === 'deploy'"
+      :environment-id="selectedEnv"
+      :environment-name="currentEnvironmentInfo?.name"
+      :token="currentUser?.token"
+      :hosts="hostStrip?.orderedHosts || []"
+      :blocked-services="blockingTaskByServiceId"
+      @height="terminalHeight = $event"
       @login-expired="handleHostLoginExpired"
-      @update:visible="terminalHost = null"
     />
-
   </div>
 </template>
 
 <style scoped>
 .app-container {
   min-height: 100vh;
+  padding-bottom: var(--terminal-height);
   background-color: var(--bg-primary);
 }
 
@@ -1227,11 +1238,13 @@ const handleConfirmService = async (serviceData) => {
   display: grid;
   gap: 0.75rem;
   min-width: 0;
-  max-height: calc(100vh - 68px - 4rem);
+  max-height: max(210px, 100dvh - 68px - 4rem - var(--terminal-height));
 }
 
 .monitor-sidebar.tasks-visible {
-  height: calc(100vh - 68px - 4rem);
+  height: max(280px, 100dvh - 68px - 4rem - var(--terminal-height));
+  max-height: none;
+  overflow-y: auto;
   grid-template-rows: minmax(210px, 0.85fr) minmax(260px, 1.15fr);
 }
 
