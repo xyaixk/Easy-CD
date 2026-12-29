@@ -6,13 +6,14 @@ import { listHosts } from '@/api/monitor'
 import { useMinimumVisible } from '@/composables/useMinimumVisible'
 
 const props = defineProps({
+  canSsh: Boolean,
   environmentId: {
     type: [Number, String, null],
     default: null
   }
 })
 
-const emit = defineEmits(['host-click'])
+const emit = defineEmits(['host-click', 'ssh'])
 
 const hosts = ref([])
 const collapsed = ref(false)
@@ -188,6 +189,8 @@ onBeforeUnmount(() => stopTimer())
           v-for="h in hosts"
           :key="h.id"
           :host="h"
+          :can-ssh="canSsh"
+          @ssh="emit('ssh', h)"
           :refresh-failed="refreshFailed"
           @click="(host) => emit('host-click', host)"
         />

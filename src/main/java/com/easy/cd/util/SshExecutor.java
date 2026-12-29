@@ -476,6 +476,11 @@ public class SshExecutor {
         throw lastException != null ? lastException : new RuntimeException("所有 SSH 节点流式执行失败");
     }
 
+    /** 每个交互终端独占一个通道，关闭时只释放通道，保留监控共用的 SSH 连接。 */
+    public ChannelShell newShellChannel(SshHost host) throws JSchException {
+        return (ChannelShell) getOrCreateSession(host).openChannel("shell");
+    }
+
     /**
      * 获取或创建 SSH Session（带连接池复用）
      */

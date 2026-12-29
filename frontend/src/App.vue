@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import AppHeader from './components/AppHeader.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import ServiceGroupBoard from './components/ServiceGroupBoard.vue'
@@ -34,7 +34,7 @@ import {
   saveServiceLayout,
   updateServiceGroup
 } from '@/api/serviceGroup'
-import { clearAuth, getCurrentUser as getStoredUser, getToken, setAuth } from '@/utils/auth'
+import { clearAuth, getToken, setAuth } from '@/utils/auth'
 import {
   buildBlockingTaskMap,
   getServiceTaskKey,
@@ -48,7 +48,8 @@ import { useMinimumVisible } from '@/composables/useMinimumVisible'
 
 // 环境列表
 const environments = ref([])
-const currentUser = ref(getStoredUser())
+const currentUser = ref(null)
+const canOpenHostTerminal = computed(() => Boolean(currentUser.value?.token))
 const showLoginDialog = ref(false)
 const loginLoading = ref(false)
 
@@ -169,6 +170,15 @@ const onTaskSubmitted = (taskId, message, taskContext = null) => {
 // 宿主机详情弹窗
 const showHostDetail = ref(false)
 const selectedHost = ref(null)
+const TerminalDialog = defineAsyncComponent(() => import('./components/TerminalDialog.vue'))
+const terminalHost = ref(null)
+
+const openHostTerminal = (host) => {
+  if (!canOpenHostTerminal.value || !host?.id) return
+  terminalHost.value = host
+}
+
+watch(currentUser, () => { terminalHost.value = null })
 
 const handleHostClick = (host) => {
   selectedHost.value = host
@@ -225,6 +235,25 @@ const handleLogin = async (formData) => {
   }
 }
 
+const resetLogin = async () => {
+  currentUser.value = null
+  showHostDetail.value = false
+  services.value = []
+  serviceGroups.value = []
+  await loadEnvironments()
+  await loadServices()
+}
+
+function syncLoginState() {
+  if (currentUser.value && currentUser.value.token !== getToken()) void resetLogin()
+}
+
+const handleHostLoginExpired = () => {
+  if (currentUser.value?.token === getToken()) clearAuth()
+  toast.warning('登录已失效，请重新登录后使用 SSH 终端')
+  void resetLogin()
+}
+
 const handleLogout = async () => {
   try {
     await logoutApi()
@@ -232,11 +261,7 @@ const handleLogout = async () => {
     console.error('退出登录失败:', error)
   } finally {
     clearAuth()
-    currentUser.value = null
-    services.value = []
-    serviceGroups.value = []
-    await loadEnvironments()
-    await loadServices()
+    await resetLogin()
     toast.success('已退出登录')
   }
 }
@@ -549,6 +574,9 @@ const stopAutoRefresh = () => {
 
 // 监听环境切换，重新加载服务列表并缓存选中的环境
 watch(selectedEnv, (newEnvId) => {
+  terminalHost.value = null
+  showHostDetail.value = false
+  selectedHost.value = null
   // 立即移除旧环境数据；环境切换不能被拖拽/布局保存的刷新保护跳过
   showDeleteGroupConfirm.value = false
   pendingDeleteGroup.value = null
@@ -578,6 +606,7 @@ watch(currentEnvironmentInfo, (env) => {
 
 // 页面加载时获取环境列表和服务列表
 onMounted(async () => {
+  window.addEventListener('storage', syncLoginState)
   const token = getToken()
   if (token) {
     try {
@@ -598,6 +627,7 @@ onMounted(async () => {
 
 // 页面卸载时清理定时器
 onUnmounted(() => {
+  window.removeEventListener('storage', syncLoginState)
   stopAutoRefresh()
 })
 
@@ -929,6 +959,8 @@ const handleConfirmService = async (serviceData) => {
       >
         <HostMetricStrip
           :environment-id="selectedEnv"
+          :can-ssh="canOpenHostTerminal"
+          @ssh="openHostTerminal"
           @host-click="handleHostClick"
         />
         <div v-show="showTaskDrawer" class="task-sidebar">
@@ -1135,7 +1167,18 @@ const handleConfirmService = async (serviceData) => {
     <HostDetailDialog
       :visible="showHostDetail"
       :host="selectedHost"
+      :can-ssh="canOpenHostTerminal"
+      @ssh="openHostTerminal"
       @update:visible="showHostDetail = $event"
+    />
+
+    <TerminalDialog
+      v-if="terminalHost && canOpenHostTerminal"
+      :key="terminalHost.id"
+      :host="terminalHost"
+      visible
+      @login-expired="handleHostLoginExpired"
+      @update:visible="terminalHost = null"
     />
 
   </div>

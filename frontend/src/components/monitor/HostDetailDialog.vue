@@ -6,6 +6,7 @@ import { getHostMetrics, getHostReplicas } from '@/api/monitor'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
 
 const props = defineProps({
+  canSsh: Boolean,
   visible: {
     type: Boolean,
     default: false
@@ -18,7 +19,7 @@ const props = defineProps({
 
 useBodyScrollLock(() => props.visible)
 
-const emit = defineEmits(['update:visible'])
+const emit = defineEmits(['update:visible', 'ssh'])
 
 const range = ref('5m')
 const rangeOptions = [
@@ -117,7 +118,13 @@ function replicaLevelClass(v) {
                 </div>
               </div>
             </div>
-            <button class="btn-close" @click="close">
+            <button v-if="canSsh && host?.id" type="button" class="btn-ssh" @click="emit('ssh', host)">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+                <path d="m4 5 6 6-6 6m8 2h8"/>
+              </svg>
+              SSH 终端
+            </button>
+            <button class="btn-close" aria-label="关闭宿主机详情" @click="close">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"/>
                 <line x1="6" y1="6" x2="18" y2="18"/>
@@ -310,12 +317,15 @@ function replicaLevelClass(v) {
 }
 
 .header-left {
+  min-width: 0;
+  margin-right: 0.5rem;
   display: flex;
   align-items: center;
   gap: 0.85rem;
 }
 
 .header-icon {
+  flex-shrink: 0;
   width: 32px;
   height: 32px;
   border-radius: 8px;
@@ -326,12 +336,14 @@ function replicaLevelClass(v) {
 }
 
 .dialog-header h3 {
+  overflow-wrap: anywhere;
   margin: 0 0 4px 0;
   font-size: 1.15rem;
   font-weight: 600;
 }
 
 .header-meta {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -353,7 +365,9 @@ function replicaLevelClass(v) {
   font-weight: 600;
 }
 
+.btn-ssh,
 .btn-close {
+  flex-shrink: 0;
   width: 36px;
   height: 36px;
   border-radius: 8px;
@@ -367,6 +381,16 @@ function replicaLevelClass(v) {
   transition: all 0.2s;
 }
 
+.btn-ssh {
+  width: auto;
+  gap: 0.35rem;
+  padding: 0 0.75rem;
+  margin: 0 0.65rem 0 auto;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.btn-ssh:hover,
 .btn-close:hover {
   background: rgba(255, 255, 255, 0.3);
   transform: scale(1.1);
@@ -380,6 +404,17 @@ function replicaLevelClass(v) {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+}
+
+@media (max-width: 600px) {
+  .dialog-header {
+    padding: 0.75rem;
+  }
+  .header-icon, .header-meta span:nth-child(n+3) {
+    display: none;
+  }
+  .header-meta { gap: 0.25rem; }
+  .dialog-header h3 { font-size: 0.9rem; }
 }
 
 .section {

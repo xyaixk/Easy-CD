@@ -4,6 +4,7 @@ import MetricRing from './MetricRing.vue'
 import toast from '@/utils/toast'
 
 const props = defineProps({
+  canSsh: Boolean,
   host: {
     type: Object,
     required: true
@@ -14,7 +15,7 @@ const props = defineProps({
   }
 })
 
-defineEmits(['click'])
+defineEmits(['click', 'ssh'])
 
 const roleType = computed(() => (props.host?.swarmRole || '').toLowerCase())
 
@@ -176,6 +177,18 @@ function copyHostname() {
         </svg>
         {{ host.replicaCount ?? 0 }} 副本
       </span>
+      <button
+        v-if="canSsh && host.id"
+        type="button"
+        class="ssh-button"
+        :aria-label="`打开宿主机 ${host.hostname || host.ip} SSH 终端`"
+        @click.stop="$emit('ssh', host)"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true">
+          <path d="m4 5 6 6-6 6m8 2h8"/>
+        </svg>
+        SSH
+      </button>
       <button
         class="detail-button"
         type="button"
@@ -422,11 +435,29 @@ button.meta-tag.ip:disabled {
 }
 
 .replica-count,
+.ssh-button,
 .detail-button {
   display: flex;
   align-items: center;
   gap: 0.3rem;
   white-space: nowrap;
+}
+
+.ssh-button {
+  margin-left: auto;
+  padding: 0.25rem 0.45rem;
+  border: 0;
+  border-radius: 5px;
+  font-size: inherit;
+  font-weight: 600;
+  color: var(--primary-color);
+  background: var(--primary-light);
+  cursor: pointer;
+}
+
+.ssh-button:hover {
+  background: var(--primary-color);
+  color: white;
 }
 
 .detail-button {

@@ -5,6 +5,7 @@ import com.alibaba.fastjson.TypeReference;
 import com.easy.cd.entity.Environment;
 import com.easy.cd.monitor.discovery.NodeDiscoveryService;
 import com.easy.cd.monitor.discovery.NodeDiscoveryService.NodeInfo;
+import com.easy.cd.monitor.entity.HostInfo;
 import com.easy.cd.util.SshExecutor.SshHost;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +17,7 @@ import java.util.Map;
 import static com.easy.cd.util.SshExecutor.parseSshHostsFromConfig;
 
 /**
- * Resolves the SSH endpoint that owns a Swarm task's container.
+ * Resolves SSH endpoints for Swarm nodes and containers.
  */
 @Component
 public class TerminalTargetHostResolver {
@@ -25,6 +26,21 @@ public class TerminalTargetHostResolver {
 
     public TerminalTargetHostResolver(NodeDiscoveryService nodeDiscoveryService) {
         this.nodeDiscoveryService = nodeDiscoveryService;
+    }
+
+    /** 宿主机记录可能已过期，必须与当前环境发现的节点 ID 和 IP 同时匹配。 */
+    public SshHost resolveHost(Environment environment, HostInfo host) {
+        String address = trimToNull(host.getIp());
+        String nodeId = trimToNull(host.getSwarmNodeId());
+        if (address == null || nodeId == null || environment == null || host.getEnvironmentId() == null
+                || !host.getEnvironmentId().equals(environment.getId())) return null;
+
+        for (NodeInfo node : nodeDiscoveryService.discover(environment)) {
+            if (nodeId.equals(node.getNodeId()) && address.equals(node.getIp())) {
+                return resolve(environment, null, address);
+            }
+        }
+        return null;
     }
 
     public SshHost resolve(Environment environment, String nodeName, String nodeIp) {

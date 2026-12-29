@@ -14,6 +14,12 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5173,
     proxy: {
+      // 保留浏览器 Host，供 Spring 校验同源 WebSocket 握手。
+      '/api/terminal/host': {
+        target: 'http://localhost:8080',
+        changeOrigin: false,
+        ws: true
+      },
       '/api': {
         target: 'http://localhost:8080',
         changeOrigin: true,
