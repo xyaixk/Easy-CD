@@ -1,18 +1,19 @@
 import { computed, ref, shallowRef } from 'vue'
 
-function targetKey({ host, serviceId, replica }) {
-  return host ? `host:${host.id}` : `container:${serviceId}:${replica.id}`
+function targetKey({ host, serviceId, replica }, environmentId) {
+  const target = host ? `host:${host.id}` : `container:${serviceId}:${replica.id}`
+  return `${environmentId}:${target}`
 }
 
-export function useTerminalTabs() {
+export function useTerminalTabs(currentEnvironmentId) {
   const tabs = shallowRef([])
   const expanded = ref(false)
   const activeId = ref(null)
   const active = computed(() => tabs.value.find(tab => tab.id === activeId.value) ?? null)
   let nextId = 0
 
-  function findTab(target) {
-    const key = targetKey(target)
+  function findTab(target, environmentId = currentEnvironmentId.value) {
+    const key = targetKey(target, environmentId)
     const matches = tabs.value.filter(tab => tab.key === key)
     const live = matches.filter(tab => tab.status !== 'closed')
     const candidates = live.length ? live : matches
@@ -24,17 +25,17 @@ export function useTerminalTabs() {
     expanded.value = true
   }
 
-  function open(target, independent = false) {
-    const existing = findTab(target)
+  function open(target, independent = false, environmentId = currentEnvironmentId.value) {
+    const existing = findTab(target, environmentId)
     if (!independent && existing) return select(existing.id)
 
-    const key = targetKey(target)
+    const key = targetKey(target, environmentId)
     const siblings = tabs.value.filter(tab => tab.key === key)
     const number = (siblings.at(-1)?.number ?? 0) + 1
     const { host, replica } = target
     const title = host ? host.hostname || host.ip : replica.name || replica.id
     const tab = {
-      id: ++nextId, key, target, number, title, revision: 0, status: 'connecting'
+      id: ++nextId, key, environmentId, target, number, title, revision: 0, status: 'connecting'
     }
     tabs.value = [...tabs.value, tab]
     select(tab.id)
@@ -64,7 +65,8 @@ export function useTerminalTabs() {
   }
 
   function closeBlocked(blocked) {
-    for (const { id, target } of tabs.value) {
+    for (const { id, target, environmentId } of tabs.value) {
+      if (String(environmentId) !== String(currentEnvironmentId.value)) continue
       if (!target.host && blocked.has(String(target.serviceId))) close(id)
     }
   }

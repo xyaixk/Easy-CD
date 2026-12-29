@@ -9,6 +9,7 @@ import { sendHostInput } from '@/utils/hostTerminal'
 const props = defineProps({
   visible: { type: Boolean, default: false },
   focusRequest: Number,
+  theme: { type: Object, required: true },
   host: { type: Object, default: null },
   hostToken: { type: String, default: '' },
   serviceId: { type: [Number, String], default: null },
@@ -59,12 +60,7 @@ const initTerminal = () => {
     fontSize: 13,
     fontFamily: "'Courier New', Consolas, monospace",
     scrollback: 5000,
-    theme: {
-      background: '#0f172a',
-      foreground: '#e2e8f0',
-      cursor: '#e2e8f0',
-      selectionBackground: 'rgba(148, 163, 184, 0.3)'
-    }
+    theme: props.theme
   })
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
@@ -146,6 +142,10 @@ const teardown = () => {
   fitAddon = null
 }
 
+watch(() => props.theme, theme => {
+  if (term) term.options.theme = theme
+})
+
 onMounted(() => {
   initTerminal()
   connect()
@@ -173,7 +173,7 @@ onBeforeUnmount(teardown)
 .terminal-body {
   flex: 1;
   min-height: 0;
-  background: #0f172a;
+  background: var(--terminal-bg);
   padding: 0.75rem 1rem;
 }
 
@@ -192,11 +192,11 @@ onBeforeUnmount(teardown)
 }
 
 .terminal-container :deep(.xterm-viewport)::-webkit-scrollbar-track {
-  background: #0f172a;
+  background: var(--terminal-bg);
 }
 
 .terminal-container :deep(.xterm-viewport)::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: color-mix(in srgb, var(--terminal-accent) 33%, transparent);
   border-radius: 4px;
 }
 

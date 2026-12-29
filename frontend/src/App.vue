@@ -180,9 +180,9 @@ const openHostTerminal = host => {
   if (terminalDock.value?.open({ host })) showHostDetail.value = false
 }
 
-// 销毁旧作用域的全部终端，包括收起、非活动和正在连接的页签。
+// 环境切换只关闭详情弹窗；登录身份变化时才销毁全部终端。
+watch(currentUser, () => { terminalScope.value++ })
 watch([currentUser, selectedEnv], () => {
-  terminalScope.value++
   showReplicasDialog.value = false
   selectedService.value = null
 })
@@ -1204,7 +1204,7 @@ const handleConfirmService = async (serviceData) => {
       ref="terminalDock"
       :visible="activeView === 'deploy'"
       :environment-id="selectedEnv"
-      :environment-name="currentEnvironmentInfo?.name"
+      :environments="environments"
       :token="currentUser?.token"
       :hosts="hostStrip?.orderedHosts || []"
       :blocked-services="blockingTaskByServiceId"

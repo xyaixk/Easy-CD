@@ -1,12 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { ref } from 'vue'
 import { useTerminalTabs } from '../composables/useTerminalTabs.js'
 
 const host = { id: 7, hostname: 'node', ip: '192.0.2.7', environmentId: 1 }
 const replica = { id: 'task-1', name: 'order.1', status: 'running', containerId: 'abc' }
 
 test('连续打开相同主机复用正在连接的页签，主动新建后独立维护状态', () => {
-  const dock = useTerminalTabs()
+  const dock = useTerminalTabs(ref(1))
   dock.open({ host })
   const first = dock.active.value
   dock.open({ host: { ...host, id: '7' } })
@@ -24,7 +25,7 @@ test('连续打开相同主机复用正在连接的页签，主动新建后独�
 })
 
 test('容器以服务和副本区分，和主机互不影响，关闭后按相邻页签切换', () => {
-  const dock = useTerminalTabs()
+  const dock = useTerminalTabs(ref(1))
   dock.open({ host })
   const first = dock.active.value
   dock.open({ serviceId: 7, replica })
@@ -44,7 +45,7 @@ test('容器以服务和副本区分，和主机互不影响，关闭后按相�
 })
 
 test('收起不销毁会话，切换后重新展开，重连仅更新选中页签', () => {
-  const dock = useTerminalTabs()
+  const dock = useTerminalTabs(ref(1))
   dock.open({ host })
   const first = dock.active.value
   dock.setStatus(first.id, 'closed')
@@ -64,7 +65,7 @@ test('收起不销毁会话，切换后重新展开，重连仅更新选中页�
 })
 
 test('部署任务锁定时清理对应服务的所有会话，不影响其余服务和 SSH', () => {
-  const dock = useTerminalTabs()
+  const dock = useTerminalTabs(ref(1))
   dock.open({ host })
   dock.open({ serviceId: 8, replica })
   dock.open({ serviceId: 7, replica })
@@ -73,4 +74,50 @@ test('部署任务锁定时清理对应服务的所有会话，不影响其余�
   assert.equal(dock.tabs.value.length, 2)
   assert.equal(dock.active.value.target.serviceId, 8)
   assert.equal(dock.tabs.value[0].target.host.id, host.id)
+})
+
+test('切换环境保留收起的会话，同名同 ID 的主机和容器按环境复用', () => {
+  const env = ref(1)
+  const dock = useTerminalTabs(env)
+  const container = { serviceId: 7, replica }
+  dock.open({ host })
+  const sshId = dock.active.value.id
+  dock.setStatus(sshId, 'connected')
+  dock.open(container)
+  const first = dock.active.value
+  dock.expanded.value = false
+
+  env.value = 2
+  assert.equal(dock.active.value, first)
+  assert.equal(dock.expanded.value, false)
+  assert.equal(dock.findTab({ host }), undefined)
+  dock.open({ host: { ...host, environmentId: 2 } })
+  dock.open(container)
+  assert.deepEqual(dock.tabs.value.map(tab => tab.environmentId), [1, 1, 2, 2])
+  assert.equal(dock.active.value.number, 1)
+
+  dock.closeBlocked(new Map([['7', {}]]))
+  assert.deepEqual(dock.tabs.value.map(tab => tab.environmentId), [1, 1, 2])
+  env.value = '1'
+  dock.open(container)
+  assert.equal(dock.active.value, first)
+  dock.open({ host })
+  assert.equal(dock.active.value.id, sshId)
+  assert.equal(dock.active.value.status, 'connected')
+  assert.equal(dock.active.value.revision, 0)
+})
+
+test('跨环境重连或复制页签沿用原连接的环境', () => {
+  const env = ref(1)
+  const dock = useTerminalTabs(env)
+  dock.open({ serviceId: 7, replica })
+  const tab = dock.active.value
+  env.value = 2
+  dock.setStatus(tab.id, 'closed')
+  dock.reconnect(tab.id)
+  assert.equal(dock.active.value.environmentId, 1)
+  dock.open(tab.target, true, tab.environmentId)
+  assert.equal(dock.active.value.environmentId, 1)
+  assert.equal(dock.active.value.number, 2)
+  assert.equal(dock.findTab(tab.target), undefined)
 })
