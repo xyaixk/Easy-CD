@@ -132,6 +132,7 @@ onUnmounted(() => {
 
 /* 环境徽章按钮 */
 .env-badge {
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 0.625rem;

@@ -4,7 +4,9 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { getToken } from '@/utils/auth'
+import { attachTerminalShortcuts } from '@/utils/consoleShortcuts'
 import { sendHostInput } from '@/utils/hostTerminal'
+import { oscDirectory } from '@/utils/terminalFiles'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -16,7 +18,15 @@ const props = defineProps({
   replica: { type: Object, default: () => ({}) }
 })
 
-const emit = defineEmits(['status', 'login-expired'])
+const emit = defineEmits(['status', 'login-expired', 'files', 'directory', 'drop-files'])
+const dragging = ref(false)
+function dragOver(event) {
+  if (event.dataTransfer.types.includes('Files')) dragging.value = true
+}
+function drop(event) {
+  dragging.value = false
+  if (event.dataTransfer.types.includes('Files')) emit('drop-files', event.dataTransfer)
+}
 
 const connStatus = ref('connecting')
 watch(connStatus, status => emit('status', status))
@@ -40,6 +50,7 @@ const buildWsUrl = () => {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:'
   if (props.host) return proto + '//' + location.host + '/api/terminal/host'
   const params = new URLSearchParams({
+    files: '1',
     serviceId: String(props.serviceId),
     replicaId: String(props.replica.id || '')
   })
@@ -58,13 +69,19 @@ const initTerminal = () => {
   term = new Terminal({
     cursorBlink: true,
     fontSize: 13,
-    fontFamily: "'Courier New', Consolas, monospace",
+    fontFamily: "Consolas, 'Courier New', monospace",
+    minimumContrastRatio: 4.5,
     scrollback: 5000,
     theme: props.theme
   })
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
   term.open(termRef.value)
+  term.parser.registerOscHandler(7, data => {
+    emit('directory', oscDirectory(data))
+    return true
+  })
+  attachTerminalShortcuts(term)
   fit()
 
   // 键盘输入 -> 后端（'0' 前缀）
@@ -108,12 +125,13 @@ const connect = () => {
     if (!props.host) return ready()
     // 握手期间若其他标签页切换了账号，不能用新账号打开旧终端。
     if (!props.hostToken || props.hostToken !== getToken()) return ws.close()
-    ws.send(JSON.stringify({ hostId: props.host.id, token: props.hostToken }))
+    ws.send(JSON.stringify({ hostId: props.host.id, token: props.hostToken, files: true }))
   }
   ws.onmessage = (event) => {
     if (!term) return
     if (props.host && event.data === 'ready') return ready()
     if (typeof event.data === 'string') {
+      if (event.data.startsWith('files:')) return emit('files', event.data.slice(6))
       term.write(event.data)
     } else {
       term.write(new Uint8Array(event.data))
@@ -164,17 +182,35 @@ onBeforeUnmount(teardown)
 </script>
 
 <template>
-  <div v-show="visible" class="terminal-body">
+  <div v-show="visible" class="terminal-body" @dragover.prevent="dragOver" @drop.prevent.stop="drop"
+    @dragleave="!$event.currentTarget.contains($event.relatedTarget) && (dragging = false)">
     <div ref="termRef" class="terminal-container"></div>
+    <div v-if="dragging" class="drop-overlay">松开以确认上传位置 · {{ title }}</div>
   </div>
 </template>
 
 <style scoped>
 .terminal-body {
+  position: relative;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
+  border-radius: 10px;
   background: var(--terminal-bg);
   padding: 0.75rem 1rem;
+}
+
+.drop-overlay {
+  position: absolute;
+  inset: 6px;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: #111827dd;
+  border: 2px dashed var(--terminal-accent);
+  border-radius: 7px;
+  pointer-events: none;
 }
 
 .terminal-container {
@@ -182,7 +218,6 @@ onBeforeUnmount(teardown)
   height: 100%;
 }
 
-/* xterm 自身滚动条深色化 */
 .terminal-container :deep(.xterm-viewport) {
   overscroll-behavior: contain;
 }
@@ -201,6 +236,6 @@ onBeforeUnmount(teardown)
 }
 
 @media (max-width: 600px) {
-  .terminal-body { padding: 0.5rem; }
+  .terminal-body { padding: 0.5rem; border-radius: 7px; }
 }
 </style>

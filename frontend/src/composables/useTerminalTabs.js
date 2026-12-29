@@ -51,8 +51,12 @@ export function useTerminalTabs(currentEnvironmentId) {
     if (!tabs.value.length) expanded.value = false
   }
 
+  function updateTab(id, changes) {
+    tabs.value = tabs.value.map(tab => tab.id === id ? { ...tab, ...changes } : tab)
+  }
+
   function setStatus(id, status) {
-    tabs.value = tabs.value.map(tab => tab.id === id ? { ...tab, status } : tab)
+    updateTab(id, status === 'closed' ? { status, fileSession: null, cwd: '' } : { status })
   }
 
   function reconnect(id) {
@@ -71,5 +75,5 @@ export function useTerminalTabs(currentEnvironmentId) {
     }
   }
 
-  return { tabs, active, expanded, findTab, open, select, close, setStatus, reconnect, closeBlocked }
+  return { tabs, active, expanded, findTab, open, select, close, setStatus, updateTab, reconnect, closeBlocked }
 }

@@ -969,6 +969,7 @@ const handleConfirmService = async (serviceData) => {
       @open-config="handleOpenConfig"
       @open-logs="handleOpenLogs"
       @open-tasks="handleOpenTasks"
+      @open-terminal="terminalDock?.showPicker($event)"
       @open-login="handleOpenLogin"
       @logout="handleLogout"
     />
@@ -1216,6 +1217,9 @@ const handleConfirmService = async (serviceData) => {
 
 <style scoped>
 .app-container {
+  --workspace-gutter: 2rem;
+  --terminal-gap: 16px;
+  --header-height: 68px;
   min-height: 100vh;
   padding-bottom: var(--terminal-height);
   background-color: var(--bg-primary);
@@ -1229,20 +1233,21 @@ const handleConfirmService = async (serviceData) => {
   gap: 1.5rem;
   max-width: var(--content-max-width);
   margin: 0 auto;
-  padding: 2rem;
+  padding: var(--workspace-gutter);
 }
 
 .monitor-sidebar {
   position: sticky;
-  top: calc(68px + 2rem);
+  top: calc(var(--header-height) + var(--workspace-gutter));
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   gap: 0.75rem;
   min-width: 0;
-  max-height: max(210px, 100dvh - 68px - 4rem - var(--terminal-height));
+  max-height: max(210px, 100dvh - var(--header-height) - 4rem - var(--terminal-height));
 }
 
 .monitor-sidebar.tasks-visible {
-  height: max(280px, 100dvh - 68px - 4rem - var(--terminal-height));
+  height: max(280px, 100dvh - var(--header-height) - 4rem - var(--terminal-height));
   max-height: none;
   overflow-y: auto;
   grid-template-rows: minmax(210px, 0.85fr) minmax(260px, 1.15fr);
@@ -1285,7 +1290,7 @@ const handleConfirmService = async (serviceData) => {
 /* 工具栏 */
 .toolbar {
   position: sticky;
-  top: 68px;
+  top: var(--header-height);
   z-index: 50;
   display: flex;
   gap: 1rem;
@@ -1850,8 +1855,9 @@ const handleConfirmService = async (serviceData) => {
 }
 
 @media (max-width: 768px) {
-  .main-content {
-    padding: 1rem;
+  .app-container {
+    --workspace-gutter: 1rem;
+    --terminal-gap: 8px;
   }
 
   .nav-menu {
@@ -1868,6 +1874,18 @@ const handleConfirmService = async (serviceData) => {
   
   .search-box {
     min-width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  .app-container { --header-height: 60px; }
+}
+
+@media (max-width: 768px), (max-height: 540px) {
+  .app-container:has(.terminal-dock.expanded) .toolbar {
+    position: static;
+    padding-block: 0.5rem;
+    gap: 0.5rem;
   }
 }
 

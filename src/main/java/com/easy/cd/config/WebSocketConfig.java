@@ -1,6 +1,7 @@
 package com.easy.cd.config;
 
 import com.easy.cd.observability.LogTailWebSocketHandler;
+import com.easy.cd.deploy.queue.TaskLogWebSocketHandler;
 import com.easy.cd.terminal.HostTerminalWebSocketHandler;
 import com.easy.cd.terminal.TerminalWebSocketHandler;
 import lombok.RequiredArgsConstructor;
@@ -24,9 +25,11 @@ public class WebSocketConfig implements WebSocketConfigurer {
     private final TerminalWebSocketHandler terminalWebSocketHandler;
     private final HostTerminalWebSocketHandler hostTerminalWebSocketHandler;
     private final LogTailWebSocketHandler logTailWebSocketHandler;
+    private final TaskLogWebSocketHandler taskLogWebSocketHandler;
 
     @Override
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+        registry.addHandler(taskLogWebSocketHandler, "/task/logs/live");
         registry.addHandler(hostTerminalWebSocketHandler, "/terminal/host");
         registry.addHandler(terminalWebSocketHandler, "/terminal")
                 .setAllowedOrigins("*");

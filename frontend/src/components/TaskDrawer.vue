@@ -1,9 +1,11 @@
 <script setup>
-import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import toast from '@/utils/toast'
-import { listTasks, getTask } from '@/api/task'
+import { listTasks } from '@/api/task'
+import TaskDetailDialog from './TaskDetailDialog.vue'
 import {
   createTaskCompletionTracker,
+  formatTaskDuration,
   getTaskStatusLabel,
   getTaskTypeLabel,
   isActiveTask
@@ -40,11 +42,7 @@ const allTasks = computed(() => {
   return [...tasks.value, ...olderTasks.value.filter(t => !firstPageIds.has(t.id))]
 })
 
-// 展开的任务ID及其完整日志
-const expandedId = ref(null)
-const expandedLog = ref('')
-const logRef = ref(null)
-
+const selectedTask = ref(null)
 const completionTracker = createTaskCompletionTracker()
 
 // 轮询
@@ -64,15 +62,6 @@ watch(activeTasks, (currentTasks) => {
   emit('update:activeTasks', currentTasks)
 }, { immediate: true })
 
-// 耗时格式化
-const formatDuration = (ms) => {
-  if (ms == null) return ''
-  if (ms < 1000) return `${ms}ms`
-  const seconds = Math.floor(ms / 1000)
-  if (seconds < 60) return `${seconds}s`
-  return `${Math.floor(seconds / 60)}m${seconds % 60}s`
-}
-
 // 拉取任务列表（首页，轮询复用；翻页数据在 olderTasks 中不受影响）
 const fetchTasks = async () => {
   const environmentId = props.environmentId
@@ -91,13 +80,6 @@ const fetchTasks = async () => {
     // 尚未翻过页时，首页拉满即认为可能还有更早的
     if (olderTasks.value.length === 0) {
       hasMore.value = data.length >= PAGE_SIZE
-    }
-    // 展开中的任务若在执行，增量刷新完整日志
-    if (expandedId.value) {
-      const expanded = data.find(t => t.id === expandedId.value)
-      if (expanded && expanded.status === 'RUNNING') {
-        await fetchExpandedLog(expandedId.value)
-      }
     }
   } catch (error) {
     if (props.environmentId === environmentId) {
@@ -141,38 +123,6 @@ const detectFinished = (newTasks) => {
   })
 }
 
-// 拉取展开任务的完整日志并滚动到底部
-const fetchExpandedLog = async (id) => {
-  try {
-    const detail = await getTask(id)
-    if (expandedId.value !== id) return
-    const changed = detail.commandLog !== expandedLog.value
-    expandedLog.value = detail.commandLog || ''
-    if (changed) {
-      await nextTick()
-      // v-for 内的模板 ref 会被收集为数组
-      const el = Array.isArray(logRef.value) ? logRef.value[0] : logRef.value
-      if (el) {
-        el.scrollTop = el.scrollHeight
-      }
-    }
-  } catch (error) {
-    console.error('加载任务日志失败:', error)
-  }
-}
-
-// 展开/收起任务日志
-const toggleExpand = async (task) => {
-  if (expandedId.value === task.id) {
-    expandedId.value = null
-    expandedLog.value = ''
-    return
-  }
-  expandedId.value = task.id
-  expandedLog.value = ''
-  await fetchExpandedLog(task.id)
-}
-
 const stopPolling = () => {
   if (pollTimer) {
     clearTimeout(pollTimer)
@@ -212,6 +162,8 @@ defineExpose({ refresh, trackTask })
 watch(() => props.visible, async (visible) => {
   if (visible) {
     await fetchTasks()
+  } else {
+    selectedTask.value = null
   }
   schedulePolling()
 })
@@ -221,8 +173,7 @@ watch(() => props.environmentId, async () => {
   tasks.value = []
   olderTasks.value = []
   hasMore.value = false
-  expandedId.value = null
-  expandedLog.value = ''
+  selectedTask.value = null
   completionTracker.reset()
   await fetchTasks()
   schedulePolling()
@@ -291,9 +242,9 @@ onUnmounted(() => {
         v-for="task in allTasks"
         :key="task.id"
         class="task-item"
-        :class="[task.status.toLowerCase(), { expanded: expandedId === task.id }]"
+        :class="task.status.toLowerCase()"
       >
-        <button class="task-row" type="button" @click="toggleExpand(task)">
+        <button class="task-row" type="button" aria-haspopup="dialog" @click="selectedTask = task">
           <span class="task-main">
             <span class="task-line1">
               <span class="task-type" :class="task.taskType.toLowerCase()">{{ getTaskTypeLabel(task.taskType) }}</span>
@@ -308,23 +259,17 @@ onUnmounted(() => {
               <span v-if="task.submittedBy">{{ task.submittedBy }}</span>
               <span v-if="task.submittedIp" class="task-ip">{{ task.submittedIp }}</span>
               <span>{{ task.createdTime }}</span>
-              <span v-if="task.durationMs != null">耗时 {{ formatDuration(task.durationMs) }}</span>
+              <span v-if="task.durationMs != null">耗时 {{ formatTaskDuration(task.durationMs) }}</span>
             </span>
           </span>
           <svg
             class="task-arrow"
-            :class="{ rotated: expandedId === task.id }"
             width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             aria-hidden="true"
           >
-            <polyline points="6 9 12 15 18 9"/>
+            <polyline points="9 6 15 12 9 18"/>
           </svg>
         </button>
-
-        <div v-if="expandedId === task.id" class="task-log-wrapper">
-          <div v-if="task.errorMsg" class="task-error">{{ task.errorMsg }}</div>
-          <pre ref="logRef" class="task-log">{{ expandedLog || '暂无命令输出...' }}</pre>
-        </div>
       </article>
 
       <div v-if="hasMore && allTasks.length" class="load-older">
@@ -334,6 +279,12 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+    <TaskDetailDialog
+      v-if="selectedTask"
+      :key="selectedTask.id"
+      :task="selectedTask"
+      @close="selectedTask = null"
+    />
   </section>
 </template>
 
@@ -504,7 +455,8 @@ onUnmounted(() => {
   transition: border-color 0.2s, box-shadow 0.2s;
 }
 
-.task-item.expanded {
+.task-item:hover,
+.task-item:focus-within {
   border-color: var(--primary-color);
   box-shadow: 0 4px 12px color-mix(in srgb, var(--primary-color) 10%, transparent);
 }
@@ -619,41 +571,14 @@ onUnmounted(() => {
   transition: transform 0.2s;
 }
 
-.task-arrow.rotated {
-  transform: rotate(180deg);
+.task-row:hover .task-arrow {
+  color: var(--primary-color);
+  transform: translateX(2px);
 }
 
 .task-row:focus-visible {
   outline: 2px solid var(--primary-color);
   outline-offset: -2px;
-}
-
-.task-log-wrapper {
-  border-top: 1px solid var(--border-color);
-}
-
-.task-error {
-  padding: 0.625rem 0.875rem;
-  background: color-mix(in srgb, var(--danger-color) 8%, transparent);
-  color: var(--danger-color);
-  font-size: 0.78rem;
-  line-height: 1.5;
-  word-break: break-all;
-}
-
-.task-log {
-  margin: 0;
-  padding: 0.875rem;
-  max-height: 360px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: #0f172a;
-  color: #cbd5e1;
-  font-family: 'Courier New', Consolas, monospace;
-  font-size: 0.75rem;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-all;
 }
 
 .load-older {

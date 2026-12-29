@@ -1,7 +1,10 @@
 package com.easy.cd.controller;
 
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.easy.cd.common.Result;
+import com.easy.cd.deploy.queue.DeployTaskQueueService;
+import com.easy.cd.deploy.queue.TaskLogAccess;
+import com.easy.cd.deploy.queue.TaskLogContext;
 import com.easy.cd.entity.DeployTask;
 import com.easy.cd.exception.BusinessException;
 import com.easy.cd.mapper.DeployTaskMapper;
@@ -23,6 +26,8 @@ import java.util.stream.Collectors;
 public class DeployTaskController {
 
     private final DeployTaskMapper deployTaskMapper;
+    private final DeployTaskQueueService queue;
+    private final TaskLogAccess access;
 
     /**
      * 查询环境下的任务列表（按创建时间倒序，日志截断为预览）
@@ -32,13 +37,19 @@ public class DeployTaskController {
     public Result<List<DeployTaskVO>> list(@RequestParam Long environmentId,
                                            @RequestParam(defaultValue = "50") Integer limit,
                                            @RequestParam(required = false) Long beforeId) {
-        LambdaQueryWrapper<DeployTask> wrapper = new LambdaQueryWrapper<DeployTask>()
+        access.checkHttp(environmentId);
+        // 高频列表查询只取预览，多取一个字符供 VO 判断是否需要省略号。
+        QueryWrapper<DeployTask> preview = new QueryWrapper<DeployTask>().select(
+                "id", "environment_id", "service_id", "service_name", "task_type", "status",
+                "error_msg", "submitted_by", "submitted_ip", "created_time", "started_time", "finished_time",
+                "LEFT(command_log, " + (DeployTaskVO.LOG_PREVIEW_LENGTH + 1) + ") AS command_log");
+        preview.lambda()
                 .eq(DeployTask::getEnvironmentId, environmentId)
                 .lt(beforeId != null, DeployTask::getId, beforeId)
                 .orderByDesc(DeployTask::getCreatedTime)
                 .orderByDesc(DeployTask::getId)
                 .last("LIMIT " + Math.min(Math.max(limit, 1), 200));
-        List<DeployTaskVO> tasks = deployTaskMapper.selectList(wrapper).stream()
+        List<DeployTaskVO> tasks = deployTaskMapper.selectList(preview).stream()
                 .map(task -> DeployTaskVO.from(task, false))
                 .collect(Collectors.toList());
         return Result.success(tasks);
@@ -53,6 +64,14 @@ public class DeployTaskController {
         if (task == null) {
             throw new BusinessException("任务不存在: " + id);
         }
-        return Result.success(DeployTaskVO.from(task, true));
+        access.checkHttp(task.getEnvironmentId());
+        DeployTaskVO detail = DeployTaskVO.from(task, true);
+        TaskLogContext live = queue.runningLog(id);
+        if (live != null && DeployTaskQueueService.STATUS_RUNNING.equals(task.getStatus())) {
+            TaskLogContext.Slice snapshot = live.slice(-1, 0, Integer.MAX_VALUE);
+            detail.setCommandLog(snapshot.getText());
+            detail.setLogRevision(snapshot.getRevision());
+        }
+        return Result.success(detail);
     }
 }

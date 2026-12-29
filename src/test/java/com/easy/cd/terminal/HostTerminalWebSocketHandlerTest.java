@@ -27,9 +27,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.PipedInputStream;
 import java.io.PipedOutputStream;
 import java.util.Collections;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
@@ -113,6 +116,37 @@ class HostTerminalWebSocketHandlerTest {
         handler.destroy();
         verify(shell).disconnect();
         verify(terminalSession).disconnect();
+    }
+
+    @Test
+    void cancelsInFlightTransferBeforeDisconnectingTheShellSession() throws Exception {
+        send("{\"hostId\":8,\"token\":\"" + token + "\",\"files\":true}");
+        org.mockito.ArgumentCaptor<TextMessage> frames = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket, times(2)).sendMessage(frames.capture());
+        String key = frames.getValue().getPayload().substring("files:".length());
+        TerminalFiles transfer = mock(TerminalFiles.class);
+        handler.files(key, sessions.getByToken(token)).register(UUID.randomUUID(), transfer);
+        handler.afterConnectionClosed(socket, CloseStatus.NORMAL);
+
+        org.mockito.InOrder order = inOrder(transfer, terminalSession);
+        order.verify(transfer).close();
+        order.verify(terminalSession).disconnect();
+    }
+
+    @Test
+    void fileSessionBelongsToLiveTerminalAndItsOriginalLogin() throws Exception {
+        send("{\"hostId\":8,\"token\":\"" + token + "\",\"files\":true}");
+        org.mockito.ArgumentCaptor<TextMessage> frames = org.mockito.ArgumentCaptor.forClass(TextMessage.class);
+        verify(socket, times(2)).sendMessage(frames.capture());
+        String key = frames.getValue().getPayload().substring("files:".length());
+        LoginUser operator = sessions.getByToken(token);
+        assertNotNull(handler.files(key, operator));
+        assertNull(handler.files(key, null));
+        assertNull(handler.files("socket", operator));
+        sessions.remove(token);
+        assertNull(handler.files(key, operator));
+        handler.afterConnectionClosed(socket, CloseStatus.NORMAL);
+        assertNull(handler.files(key, operator));
     }
 
     @Test

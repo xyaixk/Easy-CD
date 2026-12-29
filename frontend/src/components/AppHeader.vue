@@ -25,7 +25,10 @@ const props = defineProps({
   }
 })
 
-const emit = defineEmits(['update:selectedEnv', 'addEnvironment', 'deleteEnvironment', 'openConfig', 'openLogin', 'logout', 'openLogs', 'openTasks'])
+const emit = defineEmits([
+  'update:selectedEnv', 'addEnvironment', 'deleteEnvironment', 'openConfig',
+  'openLogin', 'logout', 'openLogs', 'openTasks', 'openTerminal'
+])
 
 const currentEnvironment = computed(() => {
   return props.environments.find(e => e.id === props.selectedEnv)
@@ -85,6 +88,13 @@ const hasLokiConfig = computed(() => {
           <span v-if="activeTaskCount > 0" class="task-badge">{{ activeTaskCount }}</span>
         </button>
         
+        <button v-if="currentUser?.token && currentEnvironment" type="button" class="header-btn terminal-btn"
+          title="新建 SSH 连接" aria-label="SSH 终端" aria-haspopup="dialog" @click="emit('openTerminal', $event.currentTarget)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="m3 5 7 7-7 7m9 0h9"/>
+          </svg>
+        </button>
+
         <button v-if="hasLokiConfig" class="header-btn" title="日志" @click="emit('openLogs')">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -148,7 +158,7 @@ const hasLokiConfig = computed(() => {
   max-width: var(--content-max-width);
   margin: 0 auto;
   padding: 0 2rem;
-  height: 68px;
+  height: var(--header-height);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -201,10 +211,11 @@ const hasLokiConfig = computed(() => {
   display: flex;
   gap: 0.5rem;
   align-items: center;
-  flex-shrink: 0;
+  min-width: 0;
 }
 
 .header-btn {
+  flex-shrink: 0;
   width: 40px;
   height: 40px;
   border-radius: 10px;
@@ -216,6 +227,11 @@ const hasLokiConfig = computed(() => {
   justify-content: center;
   transition: all 0.2s;
   backdrop-filter: blur(10px);
+}
+
+.header-btn:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 2px;
 }
 
 .header-btn:hover {
@@ -257,6 +273,7 @@ const hasLokiConfig = computed(() => {
 }
 
 .header-user {
+  flex-shrink: 0;
   height: 40px;
   border-radius: 10px;
   padding: 0 0.875rem;
@@ -278,9 +295,18 @@ const hasLokiConfig = computed(() => {
   opacity: 0.8;
 }
 
+@media (max-width: 900px) {
+  .header-user span { display: none; }
+  .header-user { width: 40px; padding: 0; justify-content: center; }
+  .header-content { gap: 1rem; }
+}
+
+@media (max-width: 760px) {
+  .logo-info { display: none; }
+}
+
 @media (max-width: 640px) {
   .header-content {
-    height: 60px;
     padding: 0 0.75rem;
     gap: 0.5rem;
   }
@@ -300,10 +326,6 @@ const hasLokiConfig = computed(() => {
     height: 20px;
   }
 
-  .logo-info {
-    display: none;
-  }
-
   .header-actions {
     flex: 1;
     flex-shrink: 1;
@@ -318,14 +340,6 @@ const hasLokiConfig = computed(() => {
     height: 36px;
     flex: 0 0 36px;
     padding: 0;
-  }
-
-  .header-user {
-    justify-content: center;
-  }
-
-  .header-user span {
-    display: none;
   }
 }
 
@@ -346,5 +360,9 @@ const hasLokiConfig = computed(() => {
   .header-actions {
     gap: 0.25rem;
   }
+}
+
+@media (max-width: 360px) {
+  .header-content:has(.terminal-btn) .logo-section { display: none; }
 }
 </style>

@@ -16,7 +16,7 @@ public class DeployTaskVO {
     private static final DateTimeFormatter TIME_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     /** 日志预览截断长度（列表接口） */
-    private static final int LOG_PREVIEW_LENGTH = 200;
+    public static final int LOG_PREVIEW_LENGTH = 200;
 
     private Long id;
 
@@ -34,6 +34,9 @@ public class DeployTaskVO {
 
     /** 命令日志（列表为前200字符预览，详情为完整内容） */
     private String commandLog;
+
+    /** 仅本机运行中的任务详情提供，用于衔接实时日志偏移。 */
+    private Integer logRevision;
 
     private String errorMsg;
 
@@ -74,7 +77,9 @@ public class DeployTaskVO {
         }
         String log = task.getCommandLog();
         if (log != null && !fullLog && log.length() > LOG_PREVIEW_LENGTH) {
-            log = log.substring(0, LOG_PREVIEW_LENGTH) + "...";
+            int end = Character.isHighSurrogate(log.charAt(LOG_PREVIEW_LENGTH - 1))
+                    ? LOG_PREVIEW_LENGTH - 1 : LOG_PREVIEW_LENGTH;
+            log = log.substring(0, end) + "...";
         }
         vo.setCommandLog(log);
         return vo;

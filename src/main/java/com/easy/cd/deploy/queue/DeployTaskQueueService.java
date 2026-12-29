@@ -6,10 +6,14 @@ import com.easy.cd.auth.LoginUser;
 import com.easy.cd.entity.DeployTask;
 import com.easy.cd.mapper.DeployTaskMapper;
 import com.easy.cd.service.ServiceStatusSyncService;
+import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.HikariPoolMXBean;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -43,9 +47,26 @@ public class DeployTaskQueueService {
     private final DeployTaskMapper deployTaskMapper;
     private final ServiceStatusSyncService serviceStatusSyncService;
     private final DeployTaskLogService taskLogService;
+    private HikariDataSource connectionPool;
+
+    @Autowired(required = false)
+    void setConnectionPool(HikariDataSource pool) {
+        this.connectionPool = pool;
+    }
 
     /** 每环境一个单线程执行器，懒创建 */
     private final ConcurrentHashMap<Long, ExecutorService> executors = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, DeployTask> pendingTerminalStates = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Long, TaskLogContext> runningLogs = new ConcurrentHashMap<>();
+
+    public TaskLogContext runningLog(Long taskId) {
+        return runningLogs.get(taskId);
+    }
+
+    @Scheduled(fixedDelay = 2_000)
+    public void flushRunningLogs() {
+        runningLogs.values().forEach(TaskLogContext::flushPending);
+    }
 
     /**
      * 提交任务：插入 PENDING 记录 → 入队 → 返回 taskId
@@ -114,8 +135,8 @@ public class DeployTaskQueueService {
         task.setStartedTime(LocalDateTime.now());
         deployTaskMapper.updateById(task);
 
-        // 每条 SSH 命令完成后增量刷 command_log，前端轮询可实时看到输出
-        TaskLogContext context = new TaskLogContext(content -> taskLogService.saveCommandLog(taskId, content));
+        TaskLogContext context = new TaskLogContext(content -> flushCommandLog(taskId, content));
+        runningLogs.put(taskId, context);
         TaskLogContext.bind(context);
         try {
             action.run();
@@ -125,7 +146,8 @@ public class DeployTaskQueueService {
             task.setStatus(STATUS_FAILED);
             task.setErrorMsg(abbreviate(DeployLogSanitizer.mask(e.getMessage())));
             TaskLogContext.append("[任务失败] " + e.getMessage());
-            log.error("部署任务执行失败: taskId={}, type={}, service={}", taskId, task.getTaskType(), task.getServiceName(), e);
+            log.error("部署任务执行失败: taskId={}, type={}, service={}, cause={}, reason={}",
+                    taskId, task.getTaskType(), task.getServiceName(), e.getClass().getSimpleName(), task.getErrorMsg());
         } finally {
             TaskLogContext.unbind();
             try {
@@ -136,8 +158,65 @@ public class DeployTaskQueueService {
                         taskId, task.getServiceId(), e);
             }
             task.setFinishedTime(LocalDateTime.now());
-            task.setCommandLog(context.content());
-            deployTaskMapper.updateById(task);
+            try {
+                task.setCommandLog(context.finish());
+                publishTerminalState(task);
+            } finally {
+                runningLogs.remove(taskId, context);
+            }
+        }
+    }
+
+    private void flushCommandLog(Long taskId, String content) {
+        // 在 REQUIRES_NEW 代理外检查，避免并发部署都持有业务连接，互相等待第二条连接。
+        HikariPoolMXBean pool = connectionPool == null ? null : connectionPool.getHikariPoolMXBean();
+        if (pool != null && pool.getActiveConnections() >= connectionPool.getMaximumPoolSize()) {
+            throw new IllegalStateException("任务日志写入时连接池已满: taskId=" + taskId);
+        }
+        taskLogService.saveCommandLog(taskId, content);
+    }
+
+    private void publishTerminalState(DeployTask task) {
+        try {
+            if (deployTaskMapper.updateById(task) == 1) {
+                return;
+            }
+            log.warn("任务终态全量写入未命中，改为仅写终态: taskId={}", task.getId());
+        } catch (RuntimeException e) {
+            log.warn("任务终态全量写入失败，改为仅写终态: taskId={}, cause={}",
+                    task.getId(), e.getClass().getSimpleName());
+        }
+
+        DeployTask patch = new DeployTask();
+        patch.setId(task.getId());
+        patch.setStatus(task.getStatus());
+        patch.setFinishedTime(task.getFinishedTime());
+        patch.setErrorMsg(task.getErrorMsg());
+        if (!tryFinishActiveTask(patch)) {
+            pendingTerminalStates.put(patch.getId(), patch);
+        }
+    }
+
+    private boolean tryFinishActiveTask(DeployTask patch) {
+        try {
+            if (deployTaskMapper.finishActiveTask(patch) == 0) {
+                log.warn("任务已结束或记录不存在，停止补写终态: taskId={}", patch.getId());
+            }
+            return true;
+        } catch (RuntimeException e) {
+            log.error("任务终态写入失败，将后台重试: taskId={}, status={}, cause={}",
+                    patch.getId(), patch.getStatus(), e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    // 仅重试小数据量的状态更新，不持有命令日志，也不重新执行部署。
+    @Scheduled(fixedDelay = 30_000)
+    public void retryTerminalStates() {
+        for (DeployTask patch : pendingTerminalStates.values()) {
+            if (tryFinishActiveTask(patch)) {
+                pendingTerminalStates.remove(patch.getId(), patch);
+            }
         }
     }
 

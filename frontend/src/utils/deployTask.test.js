@@ -3,11 +3,20 @@ import test from 'node:test'
 import {
   buildBlockingTaskMap,
   createTaskCompletionTracker,
+  formatTaskDuration,
   getServiceTaskKey,
   getTaskStatusLabel,
   getTaskTypeLabel,
   isActiveTask
 } from './deployTask.js'
+
+test('任务列表与详情使用一致的执行耗时', () => {
+  assert.equal(formatTaskDuration(null), '')
+  assert.equal(formatTaskDuration(0), '0ms')
+  assert.equal(formatTaskDuration(998), '998ms')
+  assert.equal(formatTaskDuration(9100), '9s')
+  assert.equal(formatTaskDuration(61001), '1m1s')
+})
 
 test('isActiveTask 只将排队和执行中的任务视为活跃任务', () => {
   assert.equal(isActiveTask({ status: 'PENDING' }), true)

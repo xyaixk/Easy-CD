@@ -58,6 +58,7 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
         volatile long lastInput = System.nanoTime();
         volatile long hostId;
         volatile ChannelShell shell;
+        volatile TerminalFileSession files;
         OutputStream stdin;
 
         Client(WebSocketSession socket) {
@@ -151,6 +152,10 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
                 }
                 client.shell = shell;
                 client.socket.sendMessage(new TextMessage("ready"));
+                if (request.path("files").asBoolean(false)) {
+                    client.files = new TerminalFileSession(shell.getSession(), null, "host:" + client.hostId);
+                    client.socket.sendMessage(new TextMessage("files:" + client.files.key));
+                }
                 log.info("宿主机 SSH 已连接: userId={}, hostId={}, environmentId={}, session={}",
                         user.getUserId(), client.hostId, env.getId(), client.socket.getId());
                 Thread pump = new Thread(() -> forwardOutput(client, output), "host-ssh-" + client.socket.getId());
@@ -160,6 +165,17 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
         } finally {
             if (client.shell == null) disconnectShell(shell);
         }
+    }
+
+    TerminalFileSession files(String key, LoginUser user) {
+        for (Client client : clients.values()) {
+            TerminalFileSession files = client.files;
+            if (files != null && files.key.equals(key) && client.user == user && authorized(client)) {
+                client.lastInput = System.nanoTime();
+                return files;
+            }
+        }
+        return null;
     }
 
     private boolean authorized(Client client) {
@@ -219,8 +235,9 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
         WebSocketSession socket = client.socket;
         synchronized (client) {
             if (!clients.remove(socket.getId(), client)) return;
-            if (client.shell != null) disconnectShell(client.shell);
         }
+        if (client.files != null) client.files.shutdown();
+        if (client.shell != null) disconnectShell(client.shell);
         log.info("宿主机 SSH 已关闭: userId={}, hostId={}, session={}, code={}",
                 client.user == null ? null : client.user.getUserId(), client.hostId, socket.getId(), status.getCode());
         try {

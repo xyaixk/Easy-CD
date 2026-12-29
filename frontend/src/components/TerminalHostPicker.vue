@@ -1,14 +1,19 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 const props = defineProps({
   hosts: { type: Array, required: true },
   environmentName: String,
   findTab: { type: Function, required: true },
-  anchor: Number
+  anchor: { type: Object, required: true }
 })
 const emit = defineEmits(['open', 'reconnect', 'close'])
-const search = ref(null)
+const dialog = ref(null)
+const above = props.anchor.top > window.innerHeight / 2
+const anchorStyle = {
+  '--anchor': props.anchor.left + 'px',
+  [above ? 'bottom' : 'top']: `min(50dvh, ${(above ? window.innerHeight - props.anchor.top : props.anchor.bottom) + 18}px)`
+}
 const query = ref('')
 const rows = computed(() => {
   const key = query.value.trim().toLowerCase()
@@ -23,18 +28,19 @@ function choose(row) {
   else emit('open', { host: row.host })
 }
 
-onMounted(() => search.value.focus())
+onMounted(() => dialog.value.showModal())
+onBeforeUnmount(() => dialog.value.close())
 </script>
 
 <template>
-  <div class="picker-mask" @click.self="emit('close')" @keydown.esc.stop="emit('close')">
-    <section class="picker" role="dialog" aria-label="选择宿主机" :style="{ '--anchor': anchor + 'px' }">
+  <dialog ref="dialog" class="picker-mask" aria-label="选择宿主机" @click.self="emit('close')" @cancel.prevent="emit('close')">
+    <section class="picker" :style="anchorStyle">
       <header>
         <strong>选择宿主机</strong>
         <span>{{ environmentName }}</span>
         <button type="button" aria-label="关闭主机列表" @click="emit('close')">×</button>
       </header>
-      <input ref="search" v-model="query" type="search" placeholder="搜索主机名或 IP"
+      <input autofocus v-model="query" type="search" placeholder="搜索主机名或 IP"
         aria-label="搜索主机名或 IP" @keydown.enter.prevent="choose(rows[0])" />
       <div class="host-list">
         <div v-for="row in rows" :key="row.host.id" class="host-row">
@@ -42,7 +48,7 @@ onMounted(() => search.value.focus())
             <span class="indicator" :class="row.tab?.status"></span>
             <span class="identity">
               <strong>{{ row.host.hostname || row.host.ip }}</strong>
-              <small>{{ row.host.ip }}</small>
+              <small v-if="row.host.hostname">{{ row.host.ip }}</small>
             </span>
             <span class="action">{{ row.tab?.status === 'closed' ? '重新连接' : row.tab ? '切换页签' : '连接' }}</span>
           </button>
@@ -54,21 +60,28 @@ onMounted(() => search.value.focus())
       </div>
       <small class="hint">容器终端请从服务副本列表打开。</small>
     </section>
-  </div>
+  </dialog>
 </template>
 
 <style scoped>
 .picker-mask {
   position: fixed;
   inset: 0;
-  z-index: 2;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: none;
+  background: transparent;
+  overscroll-behavior: contain;
 }
+.picker-mask::backdrop { background: #0f172a14; }
 .picker {
   position: absolute;
   left: clamp(12px, var(--anchor), 100% - 484px);
-  bottom: min(calc(var(--terminal-height) + 8px), 40dvh);
   width: min(472px, 100% - 24px);
-  max-height: 57dvh;
+  max-height: calc(50dvh - 20px);
   display: flex;
   flex-direction: column;
   padding: 14px;
@@ -142,4 +155,13 @@ p { text-align: center; padding: 20px; }
 .action, .extra { color: var(--primary-color); font-weight: 600; }
 .extra { padding: 8px; border: 1px solid var(--border-color); }
 button:hover { background: var(--bg-hover); }
+@media (max-height: 560px), (max-width: 600px) {
+  .picker-mask[open] { display: grid; place-items: center; padding: 12px; }
+  .picker { position: static; max-height: calc(100dvh - 24px); width: min(472px, 100%); }
+}
+@media (max-width: 420px) {
+  .host-row, .host { gap: 6px; }
+  .action, .extra { font-size: 12px; }
+  .extra { padding: 6px; }
+}
 </style>

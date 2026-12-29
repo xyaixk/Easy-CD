@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test src/utils/envClipboard.test.js src/utils/dockerImage.test.js src/utils/serviceLayout.test.js src/utils/serviceGroupCollapse.test.js src/utils/deployTask.test.js src/utils/serviceCardState.test.js src/utils/serviceLogs.test.js src/utils/hostTerminal.test.js src/utils/terminalTabs.test.js src/utils/terminalTheme.test.js",
+    "test": "node --test src/utils/envClipboard.test.js src/utils/dockerImage.test.js src/utils/serviceLayout.test.js src/utils/serviceGroupCollapse.test.js src/utils/deployTask.test.js src/utils/taskLogFeed.test.js src/utils/serviceCardState.test.js src/utils/serviceLogs.test.js src/utils/consoleShortcuts.test.js src/utils/hostTerminal.test.js src/utils/terminalTabs.test.js src/utils/terminalTheme.test.js src/utils/terminalFiles.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

@@ -75,7 +75,8 @@ public class DockerServiceConvergenceMonitor {
         ConvergenceResult rollback = awaitRollback(hosts, serviceName, rollbackImage);
         return rollback.isSuccess()
                 ? ConvergenceResult.rolledBack("新版本部署失败，Swarm 已自动回滚: " + rollback.getMessage())
-                : ConvergenceResult.failed("新版本部署失败，自动回滚未完成: " + rollback.getMessage());
+                : new ConvergenceResult(ConvergenceResult.Outcome.ROLLBACK_DETECTED,
+                        "新版本部署失败，自动回滚未完成: " + rollback.getMessage());
     }
 
     public ConvergenceResult awaitRollback(List<SshHost> hosts, String serviceName, String expectedImage) {
@@ -84,17 +85,26 @@ public class DockerServiceConvergenceMonitor {
     }
 
     public boolean awaitRemoval(List<SshHost> hosts, String serviceName) {
-        long deadline = deadlineAfter(compensationTimeoutMs);
         String command = "docker service ls --filter name=" + serviceName + " --format '{{.Name}}'";
+        return awaitRemoval(hosts, serviceName, command);
+    }
+
+    boolean awaitRemovalById(List<SshHost> hosts, String serviceId) {
+        String command = "docker service ls --no-trunc --filter id=" + serviceId + " --format '{{.ID}}'";
+        return awaitRemoval(hosts, serviceId, command);
+    }
+
+    private boolean awaitRemoval(List<SshHost> hosts, String target, String command) {
+        long deadline = deadlineAfter(compensationTimeoutMs);
         while (true) {
             SshResult result = executeQuiet(hosts, command);
             if (result.isSuccess() && (!result.hasOutput()
-                    || !Arrays.asList(result.getStdout().trim().split("\\r?\\n")).contains(serviceName))) {
-                TaskLogContext.append("[补偿状态] 失败服务已删除: " + serviceName);
+                    || !Arrays.asList(result.getStdout().trim().split("\\r?\\n")).contains(target))) {
+                TaskLogContext.append("[补偿状态] 失败服务已删除: " + target);
                 return true;
             }
             if (System.currentTimeMillis() >= deadline || !sleepUntilNextPoll(deadline)) {
-                TaskLogContext.append("[补偿状态] 删除未确认: " + (result.isSuccess() ? serviceName : commandError(result)));
+                TaskLogContext.append("[补偿状态] 删除未确认: " + (result.isSuccess() ? target : commandError(result)));
                 return false;
             }
         }
@@ -169,15 +179,12 @@ public class DockerServiceConvergenceMonitor {
     private SnapshotRead readSnapshot(List<SshHost> hosts, String serviceName) {
         SshResult inspect = executeQuiet(hosts, inspectCommand(serviceName));
         if (!inspect.isSuccess() || !inspect.hasOutput()) {
-            return SnapshotRead.error(commandError(inspect));
+            return SnapshotRead.error("服务查询失败: " + inspect.getStderr());
         }
 
         try {
             JSONObject service = JSON.parseObject(inspect.getStdout().trim());
-            JSONObject spec = service.getJSONObject("Spec");
-            JSONObject taskTemplate = spec == null ? null : spec.getJSONObject("TaskTemplate");
-            JSONObject containerSpec = taskTemplate == null ? null : taskTemplate.getJSONObject("ContainerSpec");
-            String image = containerSpec == null ? null : containerSpec.getString("Image");
+            String image = specImage(service.getJSONObject("Spec"));
             JSONObject updateStatus = service.getJSONObject("UpdateStatus");
             String updateState = updateStatus == null ? null : updateStatus.getString("State");
 
@@ -192,7 +199,7 @@ public class DockerServiceConvergenceMonitor {
             return SnapshotRead.success(new ServiceSnapshot(
                     image, updateState, replicas.running, replicas.desired));
         } catch (Exception e) {
-            return SnapshotRead.error("解析服务状态失败: " + e.getMessage());
+            return SnapshotRead.error("解析服务状态失败: " + e.getClass().getSimpleName());
         }
     }
 
@@ -302,20 +309,23 @@ public class DockerServiceConvergenceMonitor {
         return updateState == null || "completed".equals(updateState);
     }
 
-    private boolean isRollbackState(String updateState) {
+    static boolean isRollbackState(String updateState) {
         return updateState != null && updateState.startsWith("rollback_");
     }
 
-    private boolean sameImage(String actual, String expected) {
+    static String specImage(JSONObject spec) {
+        JSONObject taskTemplate = spec == null ? null : spec.getJSONObject("TaskTemplate");
+        JSONObject containerSpec = taskTemplate == null ? null : taskTemplate.getJSONObject("ContainerSpec");
+        Object image = containerSpec == null ? null : containerSpec.get("Image");
+        return image instanceof String ? (String) image : null;
+    }
+
+    static boolean sameImage(String actual, String expected) {
         if (actual == null || expected == null) {
             return false;
         }
-        return stripDigest(actual.trim()).equals(stripDigest(expected.trim()));
-    }
-
-    private String stripDigest(String image) {
-        int at = image.indexOf("@sha256:");
-        return at > 0 ? image.substring(0, at) : image;
+        return actual.trim().equals(expected.trim())
+                || (!expected.contains("@") && actual.trim().startsWith(expected.trim() + "@sha256:"));
     }
 
     private String progressText(boolean rollbackPhase, ServiceSnapshot snapshot, int failures) {
@@ -393,6 +403,10 @@ public class DockerServiceConvergenceMonitor {
 
         public boolean isRolledBack() {
             return outcome == Outcome.ROLLED_BACK;
+        }
+
+        boolean requiresManualRollback() {
+            return outcome == Outcome.FAILED;
         }
 
         public String getMessage() {

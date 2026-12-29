@@ -5,6 +5,7 @@ import com.alibaba.fastjson.JSONObject;
 import com.alibaba.fastjson.TypeReference;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.easy.cd.auth.SessionManager;
+import com.easy.cd.auth.LoginUser;
 import com.easy.cd.entity.AppService;
 import com.easy.cd.entity.Environment;
 import com.easy.cd.entity.ReplicaStatus;
@@ -88,6 +89,8 @@ public class TerminalWebSocketHandler extends AbstractWebSocketHandler {
         OutputStream stdin;
         Thread pumpThread;
         boolean readOnly;             // logs 模式：忽略键盘输入
+        LoginUser owner;
+        volatile TerminalFileSession files;
         volatile boolean closed;
     }
 
@@ -107,8 +110,8 @@ public class TerminalWebSocketHandler extends AbstractWebSocketHandler {
             if (environment == null) { closeWith(session, "环境不存在"); return; }
 
             // 环境需要登录时校验 token（WebSocket 不经过 MVC 拦截器）
-            if (Boolean.TRUE.equals(environment.getNeedLogin())
-                    && (token == null || sessionManager.getByToken(token) == null)) {
+            LoginUser owner = token == null ? null : sessionManager.getByToken(token);
+            if (Boolean.TRUE.equals(environment.getNeedLogin()) && owner == null) {
                 closeWith(session, "未登录或登录已过期");
                 return;
             }
@@ -145,8 +148,13 @@ public class TerminalWebSocketHandler extends AbstractWebSocketHandler {
 
             String cmd = "docker exec -it " + containerId
                     + " /bin/sh -c '[ -x /bin/bash ] && exec /bin/bash || exec /bin/sh'";
-            openCommandChannel(session, target, cmd,
+            ShellContext ctx = openCommandChannel(session, target, cmd,
                     "shell:" + replica.getReplicaName(), "\r\n\u001b[90m[会话已结束]\u001b[0m\r\n", null);
+            if ("1".equals(params.get("files")) && !ctx.closed && session.isOpen()) {
+                ctx.owner = owner;
+                ctx.files = new TerminalFileSession(ctx.sshSession, containerId, "service:" + serviceId + "/container:" + containerId);
+                session.sendMessage(new TextMessage("files:" + ctx.files.key));
+            }
         } catch (NumberFormatException e) {
             closeWith(session, "参数错误");
         } catch (Exception e) {
@@ -356,10 +364,21 @@ public class TerminalWebSocketHandler extends AbstractWebSocketHandler {
         cleanup(session.getId());
     }
 
+    TerminalFileSession files(String key, LoginUser user) {
+        for (ShellContext ctx : contexts.values()) {
+            TerminalFileSession files = ctx.files;
+            if (files == null || !files.key.equals(key) || ctx.closed || ctx.readOnly || !ctx.wsSession.isOpen()) continue;
+            if (ctx.owner != null && (ctx.owner != user || sessionManager.getByToken(ctx.owner.getToken()) != user)) return null;
+            return files;
+        }
+        return null;
+    }
+
     private void cleanup(String sessionId) {
         ShellContext ctx = contexts.remove(sessionId);
         if (ctx == null) return;
         ctx.closed = true;
+        if (ctx.files != null) ctx.files.shutdown();
         try { if (ctx.channel != null && ctx.channel.isConnected()) ctx.channel.disconnect(); } catch (Exception ignored) {}
         try { if (ctx.sshSession != null && ctx.sshSession.isConnected()) ctx.sshSession.disconnect(); } catch (Exception ignored) {}
         if (ctx.pumpThread != null) ctx.pumpThread.interrupt();

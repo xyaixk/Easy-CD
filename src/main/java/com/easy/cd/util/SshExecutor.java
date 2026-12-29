@@ -7,10 +7,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import javax.annotation.PreDestroy;
-import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * SSH 命令执行工具类
@@ -83,6 +83,7 @@ public class SshExecutor {
         private String stdout;
         private String stderr;
         private FailureType failureType;
+        private boolean outputTruncated;
 
         public SshResult(int exitCode, String stdout, String stderr) {
             this(exitCode, stdout, stderr,
@@ -120,6 +121,7 @@ public class SshExecutor {
         public boolean isSuccess() { return exitCode == 0; }
         public boolean isConnectionFailure() { return failureType == FailureType.CONNECTION; }
         public boolean isTimeout() { return failureType == FailureType.TIMEOUT; }
+        public boolean isOutputTruncated() { return outputTruncated; }
 
         /** stdout 为空或全是空白时为 true */
         public boolean hasOutput() { return stdout != null && !stdout.trim().isEmpty(); }
@@ -177,26 +179,28 @@ public class SshExecutor {
      * 在单台主机上执行命令（指定超时）
      */
     public SshResult executeCommand(SshHost host, String command, int timeoutMs) {
-        return executeCommandInternal(host, command, timeoutMs, true);
-    }
-
-    private SshResult executeCommandQuiet(SshHost host, String command, int timeoutMs) {
-        return executeCommandInternal(host, command, timeoutMs, false);
+        return executeCommandInternal(host, command, timeoutMs, true, 0, null);
     }
 
     private SshResult executeCommandInternal(SshHost host, String command, int timeoutMs,
-                                             boolean captureTaskLog) {
+                                             boolean captureTaskLog, int maxOutputBytes, Consumer<String> stdoutLine) {
         Session session = null;
         ChannelExec channel = null;
         boolean commandStarted = false;
         logCommand(host, command);
+        boolean live = captureTaskLog && TaskLogContext.active() && !command.startsWith("docker service inspect ");
+        if (live) {
+            TaskLogContext.stream("$ [" + host.getKey() + "] " + command);
+            // 拉取、变更类命令仅需尾部结果；inspect 等结构化查询仍返回原始完整数据。
+            if (command.startsWith("docker pull ") || command.startsWith("docker service update ")
+                    || command.startsWith("docker service create ")) {
+                maxOutputBytes = 256 * 1024;
+            }
+        }
         try {
             session = getOrCreateSession(host);
             channel = (ChannelExec) session.openChannel("exec");
             channel.setCommand(command);
-
-            ByteArrayOutputStream stdoutStream = new ByteArrayOutputStream();
-            ByteArrayOutputStream stderrStream = new ByteArrayOutputStream();
 
             // 主动读取模式：使用 InputStream 而非 setOutputStream
             // 避免 JSch 后台写入线程导致 channel 不及时关闭的问题
@@ -206,38 +210,15 @@ public class SshExecutor {
             channel.connect(CONNECT_TIMEOUT);
             commandStarted = true;
 
-            byte[] buf = new byte[8192];
-            long startTime = System.currentTimeMillis();
-            boolean timedOut = false;
-            while (true) {
-                while (in.available() > 0) {
-                    int i = in.read(buf, 0, buf.length);
-                    if (i < 0) break;
-                    stdoutStream.write(buf, 0, i);
-                }
-                while (err.available() > 0) {
-                    int i = err.read(buf, 0, buf.length);
-                    if (i < 0) break;
-                    stderrStream.write(buf, 0, i);
-                }
-                if (channel.isClosed()) {
-                    // 确保残留数据读完
-                    if (in.available() > 0 || err.available() > 0) continue;
-                    break;
-                }
-                if (System.currentTimeMillis() - startTime > timeoutMs) {
-                    log.warn("SSH命令执行超时 ({}ms): {}", timeoutMs, DeployLogSanitizer.mask(command));
-                    timedOut = true;
-                    break;
-                }
-                Thread.sleep(50);
-            }
-
-            String stdout = stdoutStream.toString("UTF-8");
-            String stderr = stderrStream.toString("UTF-8");
+            SshCommandOutput output = new SshCommandOutput(maxOutputBytes,
+                    live ? TaskLogContext::stream : stdoutLine, live ? TaskLogContext::stream : null);
+            boolean completed = output.read(in, err, channel::isClosed, timeoutMs);
+            String stdout = output.stdout();
+            String stderr = output.stderr();
             SshResult sshResult;
 
-            if (timedOut) {
+            if (!completed) {
+                log.warn("SSH命令执行超时 ({}ms): {}", timeoutMs, DeployLogSanitizer.mask(command));
                 sshResult = SshResult.timeout(stdout,
                         appendError(stderr, "SSH命令执行超时 (" + timeoutMs + "ms)"));
             } else {
@@ -253,8 +234,11 @@ public class SshExecutor {
                 }
             }
 
-            if (captureTaskLog) {
-                appendTaskLog(host, command, sshResult);
+            sshResult.outputTruncated = output.isTruncated();
+            if (live) {
+                if (!completed) TaskLogContext.stream("SSH命令执行超时 (" + timeoutMs + "ms)");
+                else if (sshResult.getExitCode() < 0) TaskLogContext.stream("SSH命令结束但未返回退出码");
+                TaskLogContext.stream("[exit " + sshResult.getExitCode() + "]");
             }
             return sshResult;
 
@@ -264,9 +248,7 @@ public class SshExecutor {
             SshResult failResult = commandStarted
                     ? SshResult.executionFailure("", "SSH命令执行被中断")
                     : SshResult.connectionFailure("SSH连接被中断");
-            if (captureTaskLog) {
-                appendTaskLog(host, command, failResult);
-            }
+            if (live) logFailure(failResult);
             return failResult;
         } catch (Exception e) {
             log.warn("SSH命令执行失败: host={}, cmd={}, error={}", host.getKey(),
@@ -276,9 +258,7 @@ public class SshExecutor {
             SshResult failResult = commandStarted
                     ? SshResult.executionFailure("", e.getMessage())
                     : SshResult.connectionFailure(e.getMessage());
-            if (captureTaskLog) {
-                appendTaskLog(host, command, failResult);
-            }
+            if (live) logFailure(failResult);
             return failResult;
         } finally {
             if (channel != null && channel.isConnected()) {
@@ -294,21 +274,9 @@ public class SshExecutor {
         return stderr.trim() + System.lineSeparator() + message;
     }
 
-    /**
-     * 异步任务日志捕获：任务线程内执行的命令追加到 TaskLogContext（未绑定时静默跳过）
-     */
-    private void appendTaskLog(SshHost host, String command, SshResult result) {
-        if (!TaskLogContext.active()) return;
-        StringBuilder block = new StringBuilder();
-        block.append("$ [").append(host != null ? host.getKey() : "?").append("] ").append(command).append('\n');
-        if (result.getStdout() != null && !result.getStdout().trim().isEmpty()) {
-            block.append(result.getStdout().trim()).append('\n');
-        }
-        if (result.getStderr() != null && !result.getStderr().trim().isEmpty()) {
-            block.append(result.getStderr().trim()).append('\n');
-        }
-        block.append("[exit ").append(result.getExitCode()).append("]\n");
-        TaskLogContext.append(block.toString());
+    private void logFailure(SshResult result) {
+        TaskLogContext.stream(result.getStderr());
+        TaskLogContext.stream("[exit " + result.getExitCode() + "]");
     }
 
     /**
@@ -323,18 +291,33 @@ public class SshExecutor {
      * 带故障转移的命令执行（指定超时，供部署类长耗时命令使用）
      */
     public SshResult executeCommandWithFailover(List<SshHost> hosts, String command, int timeoutMs) {
-        return executeCommandWithFailover(hosts, command, timeoutMs, true);
+        return executeCommandWithFailover(hosts, command, timeoutMs, true, 0, null);
     }
 
     /**
      * 轮询类命令入口：保留服务日志中的状态变化，避免把每次 SSH 查询结果写入任务日志。
      */
     public SshResult executeCommandWithFailoverQuiet(List<SshHost> hosts, String command, int timeoutMs) {
-        return executeCommandWithFailover(hosts, command, timeoutMs, false);
+        return executeCommandWithFailover(hosts, command, timeoutMs, false, 0, null);
+    }
+
+    /** 诊断专用：stdout、stderr 分别保留最近 maxOutputBytes 字节内的完整行。 */
+    public SshResult executeCommandWithFailoverQuiet(List<SshHost> hosts, String command, int timeoutMs,
+                                                     int maxOutputBytes) {
+        return executeCommandWithFailoverQuiet(hosts, command, timeoutMs, maxOutputBytes, null);
+    }
+
+    /** 按原始顺序处理完整 stdout 行，回调早于结果缓冲区截断，不转发到任务日志。 */
+    public SshResult executeCommandWithFailoverQuiet(List<SshHost> hosts, String command, int timeoutMs,
+                                                     int maxOutputBytes, Consumer<String> stdoutLine) {
+        if (maxOutputBytes <= 0) {
+            throw new IllegalArgumentException("SSH 输出字节上限必须为正数");
+        }
+        return executeCommandWithFailover(hosts, command, timeoutMs, false, maxOutputBytes, stdoutLine);
     }
 
     private SshResult executeCommandWithFailover(List<SshHost> hosts, String command, int timeoutMs,
-                                                 boolean captureTaskLog) {
+                                                 boolean captureTaskLog, int maxOutputBytes, Consumer<String> stdoutLine) {
         if (hosts == null || hosts.isEmpty()) {
             return SshResult.connectionFailure("SSH 主机列表为空");
         }
@@ -347,7 +330,7 @@ public class SshExecutor {
             try {
                 SshResult result = captureTaskLog
                         ? executeCommand(host, command, timeoutMs)
-                        : executeCommandQuiet(host, command, timeoutMs);
+                        : executeCommandInternal(host, command, timeoutMs, false, maxOutputBytes, stdoutLine);
                 // 只有命令启动前的连接失败才允许换节点；超时或启动后的异常不可重放写命令。
                 if (!result.isConnectionFailure()) {
                     return result;

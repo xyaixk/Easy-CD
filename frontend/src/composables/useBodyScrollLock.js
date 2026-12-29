@@ -10,23 +10,24 @@ function lockPage(token) {
 
   const root = document.documentElement
   const body = document.body
-  const scrollbarWidth = Math.max(window.innerWidth - root.clientWidth, 0)
-  const hasStableScrollbarGutter = window.CSS?.supports?.('scrollbar-gutter: stable') ?? false
+  const scrollbarWidth = Math.max(window.innerWidth - root.getBoundingClientRect().width, 0)
   const bodyPaddingRight = Number.parseFloat(window.getComputedStyle(body).paddingRight) || 0
 
   savedStyles = {
     rootOverflow: root.style.overflow,
     rootOverscrollBehavior: root.style.overscrollBehavior,
-    bodyOverflow: body.style.overflow,
-    bodyOverscrollBehavior: body.style.overscrollBehavior,
+    rootScrollbarGutter: root.style.scrollbarGutter,
+    scrollbarOffset: body.style.getPropertyValue('--locked-scrollbar-width'),
     bodyPaddingRight: body.style.paddingRight
   }
 
+  // 只锁定根滚动容器，避免 body 成为吸顶元素的新滚动祖先。
   root.style.overflow = 'hidden'
   root.style.overscrollBehavior = 'none'
-  body.style.overflow = 'hidden'
-  body.style.overscrollBehavior = 'none'
-  if (scrollbarWidth > 0 && !hasStableScrollbarGutter) {
+  // 将滚动条预留宽度转给页面内容，固定定位的遮罩仍可覆盖整个视口。
+  root.style.scrollbarGutter = 'auto'
+  if (scrollbarWidth > 0) {
+    body.style.setProperty('--locked-scrollbar-width', `${scrollbarWidth}px`)
     body.style.paddingRight = `${bodyPaddingRight + scrollbarWidth}px`
   }
 }
@@ -40,8 +41,8 @@ function unlockPage(token) {
   const body = document.body
   root.style.overflow = savedStyles.rootOverflow
   root.style.overscrollBehavior = savedStyles.rootOverscrollBehavior
-  body.style.overflow = savedStyles.bodyOverflow
-  body.style.overscrollBehavior = savedStyles.bodyOverscrollBehavior
+  root.style.scrollbarGutter = savedStyles.rootScrollbarGutter
+  body.style.setProperty('--locked-scrollbar-width', savedStyles.scrollbarOffset)
   body.style.paddingRight = savedStyles.bodyPaddingRight
   savedStyles = null
 }

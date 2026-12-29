@@ -100,7 +100,8 @@ public class DockerDeployStrategy implements DeployStrategy {
             boolean serviceExists = checkResult.isSuccess() && checkResult.hasOutput();
 
             if (serviceExists) {
-                updateServiceViaCli(sshHosts, serviceName, fullImageName, request, dockerParams);
+                updateServiceViaCli(sshHosts, serviceName, checkResult.getStdout().trim(),
+                        fullImageName, request, dockerParams);
                 log.info("服务更新成功: {}", serviceName);
             } else {
                 createServiceViaCli(sshHosts, serviceName, fullImageName, request, config, dockerParams, environment);
@@ -108,13 +109,12 @@ public class DockerDeployStrategy implements DeployStrategy {
             }
 
             // 获取服务状态
-            SshResult inspectResult = sshExecutor.executeCommandWithFailover(sshHosts,
-                    "docker service inspect " + serviceName + " --format '{{json .}}'");
+            SshResult inspectResult = inspectService(sshHosts, serviceName);
 
             String dockerServiceId = serviceName;
             Integer replicas = 0;
             if (inspectResult.isSuccess() && inspectResult.hasOutput()) {
-                JSONObject inspectJson = JSON.parseObject(inspectResult.getStdout().trim());
+                JSONObject inspectJson = parseInspect(inspectResult);
                 dockerServiceId = inspectJson.getString("ID");
                 JSONObject spec = inspectJson.getJSONObject("Spec");
                 if (spec != null) {
@@ -144,8 +144,9 @@ public class DockerDeployStrategy implements DeployStrategy {
                     .build();
 
         } catch (Exception e) {
-            log.error("Docker部署失败", e);
-            return DeployResult.failure("部署失败: " + e.getMessage());
+            String message = DeployLogSanitizer.mask(e.getMessage());
+            log.error("Docker部署失败: {}: {}", e.getClass().getSimpleName(), message);
+            return DeployResult.failure("部署失败: " + message);
         }
     }
 
@@ -451,14 +452,13 @@ public class DockerDeployStrategy implements DeployStrategy {
      * 解析服务期望副本数：Replicated 取 Spec 配置，Global 取集群活跃节点数
      */
     private int resolveDesiredInstances(List<SshHost> sshHosts, AppService appService, String serviceName) {
-        SshResult inspectResult = sshExecutor.executeCommandWithFailover(sshHosts,
-                "docker service inspect " + serviceName + " --format '{{json .}}'");
+        SshResult inspectResult = inspectService(sshHosts, serviceName);
 
         if (!inspectResult.isSuccess() || !inspectResult.hasOutput()) {
             throw new RuntimeException("服务不存在: " + serviceName);
         }
 
-        JSONObject inspectJson = JSON.parseObject(inspectResult.getStdout().trim());
+        JSONObject inspectJson = parseInspect(inspectResult);
         JSONObject spec = inspectJson.getJSONObject("Spec");
         if (spec == null) return 1;
 
@@ -647,22 +647,36 @@ public class DockerDeployStrategy implements DeployStrategy {
                 convergenceMonitor.awaitDeployment(sshHosts, serviceName, imageName,
                         null, Collections.emptySet());
         if (!convergence.isSuccess()) {
-            String compensation = compensate("删除失败服务", () -> removeFailedService(sshHosts, serviceName));
+            String compensation = compensate("删除失败服务", () -> removeFailedService(sshHosts, result.getStdout()));
             throw new RuntimeException("服务创建未收敛: " + convergence.getMessage() + "；" + compensation);
         }
     }
 
-    private void updateServiceViaCli(List<SshHost> sshHosts, String serviceName, String imageName,
+    private void updateServiceViaCli(List<SshHost> sshHosts, String serviceName, String serviceId, String imageName,
                                      DeployRequest request, Map<String, Object> newParams) {
+        if (!serviceId.matches("[a-zA-Z0-9][a-zA-Z0-9_-]*")) {
+            throw new RuntimeException("读取服务 ID 失败，已取消更新: " + serviceName);
+        }
         // 先 inspect 拿到当前 Swarm 上的实际配置，作为 diff 基准
-        Map<String, Object> oldParams = inspectCurrentDockerParams(sshHosts, serviceName);
-        String currentImage = inspectCurrentImage(sshHosts, serviceName);
+        JSONObject original;
+        String currentImage;
+        try {
+            original = parseInspect(inspectService(sshHosts, serviceName));
+            currentImage = DockerServiceConvergenceMonitor.specImage((JSONObject) original.get("Spec"));
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("读取服务回滚基准失败，已取消更新: " + serviceName);
+        }
+        if (!serviceId.equals(original.get("ID"))) {
+            throw new RuntimeException("服务 ID 已变化，已取消更新: " + serviceName);
+        }
         if (currentImage == null || currentImage.trim().isEmpty()) {
             throw new RuntimeException("读取当前服务镜像失败，已取消更新: " + serviceName);
         }
 
+        Map<String, Object> oldParams = DockerParamsExtractor.extractFromInspect(original);
+
         // 仅在镜像地址真的变化时才 pull，避免仅编辑配置时意外刷新 latest
-        boolean imageChanged = !sameImage(currentImage, imageName);
+        boolean imageChanged = !DockerServiceConvergenceMonitor.sameImage(currentImage, imageName);
         if (imageChanged) {
             log.info("镜像变更[{} → {}]，拉取新镜像", currentImage, imageName);
             pullImageOrThrow(sshHosts, imageName);
@@ -691,7 +705,7 @@ public class DockerDeployStrategy implements DeployStrategy {
         appendDiffFlags(cmd, oldParams, effectiveParams);
 
         cmd.append(" --force");
-        cmd.append(" ").append(serviceName);
+        cmd.append(" ").append(serviceId);
 
         SshResult result = sshExecutor.executeCommandWithFailover(sshHosts, cmd.toString(), writeSshTimeoutMs);
         if (!result.isSuccess()) {
@@ -707,11 +721,12 @@ public class DockerDeployStrategy implements DeployStrategy {
         if (convergence.isSuccess()) {
             return;
         }
-        if (convergence.isRolledBack()) {
+        if (!convergence.requiresManualRollback()) {
             throw new RuntimeException("服务更新未收敛: " + convergence.getMessage());
         }
 
-        String compensation = compensate("回滚服务", () -> rollbackFailedUpdate(sshHosts, serviceName, currentImage));
+        String compensation = compensate("回滚服务", () -> rollbackFailedUpdate(
+                sshHosts, serviceName, serviceId, original, currentImage, imageName));
         throw new RuntimeException("服务更新未收敛: " + convergence.getMessage() + "；" + compensation);
     }
 
@@ -733,26 +748,53 @@ public class DockerDeployStrategy implements DeployStrategy {
         }
     }
 
-    private String removeFailedService(List<SshHost> sshHosts, String serviceName) {
+    private String removeFailedService(List<SshHost> sshHosts, String createOutput) {
+        // --detach 的 stdout 是新 Service 的 ID；采集期间同名服务可能已被替换。
+        String serviceId = createOutput == null ? "" : createOutput.trim();
+        if (!serviceId.matches("[a-zA-Z0-9][a-zA-Z0-9_-]*")) {
+            return "删除失败服务未完成: 未取得创建时的服务 ID";
+        }
         SshResult remove = sshExecutor.executeCommandWithFailover(
-                sshHosts, "docker service rm " + serviceName, writeSshTimeoutMs);
-        boolean removed = convergenceMonitor.awaitRemoval(sshHosts, serviceName);
+                sshHosts, "docker service rm " + serviceId, writeSshTimeoutMs);
+        boolean removed = convergenceMonitor.awaitRemovalById(sshHosts, serviceId);
         if (removed) {
             return "已删除失败服务";
         }
         return "删除失败服务未完成: " + (remove != null && remove.isSuccess() ? "未确认服务已删除" : commandError(remove));
     }
 
-    private String rollbackFailedUpdate(List<SshHost> sshHosts, String serviceName, String previousImage) {
-        SshResult rollback = sshExecutor.executeCommandWithFailover(
-                sshHosts, "docker service update --rollback --detach " + serviceName, writeSshTimeoutMs);
-        if (rollback == null || !rollback.isSuccess()) {
-            return "回滚命令失败: " + commandError(rollback);
+    private String rollbackFailedUpdate(List<SshHost> sshHosts, String serviceName, String serviceId,
+                                        JSONObject original, String previousImage, String targetImage) {
+        // 采集和日志写库期间，Swarm 可能已回滚，或其他操作已替换了本次更新。
+        SshResult check = inspectService(sshHosts, serviceName);
+        if (check == null || !check.isSuccess() || !check.hasOutput()) {
+            return "未确认回滚目标，跳过手动回滚: " + (check == null ? "查询失败" : check.getStderr());
+        }
+        JSONObject current = parseInspect(check);
+        if (!serviceId.equals(current.getString("ID"))) {
+            return "服务 ID 已变化或无法确认，跳过手动回滚";
+        }
+        JSONObject previousSpec = original.getJSONObject("Spec");
+        JSONObject currentSpec = current.getJSONObject("Spec");
+        JSONObject update = current.getJSONObject("UpdateStatus");
+        boolean automatic = update != null && DockerServiceConvergenceMonitor.isRollbackState(update.getString("State"));
+        if (!automatic) {
+            // Version.Index 会随收敛状态推进；核对实际回滚目标 PreviousSpec，避免回滚别人的更新。
+            if (!previousSpec.equals(current.getJSONObject("PreviousSpec"))
+                    || !DockerServiceConvergenceMonitor.sameImage(
+                            DockerServiceConvergenceMonitor.specImage(currentSpec), targetImage)) {
+                return "服务版本已变化或无法确认，跳过手动回滚";
+            }
+            SshResult rollback = sshExecutor.executeCommandWithFailover(
+                    sshHosts, "docker service update --rollback --detach " + serviceId, writeSshTimeoutMs);
+            if (rollback == null || !rollback.isSuccess()) {
+                return "回滚命令失败: " + commandError(rollback);
+            }
         }
         DockerServiceConvergenceMonitor.ConvergenceResult convergence =
                 convergenceMonitor.awaitRollback(sshHosts, serviceName, previousImage);
         if (convergence.isSuccess()) {
-            return "已回滚到原服务版本";
+            return automatic ? "Swarm 已自动回滚到原服务版本" : "已回滚到原服务版本";
         }
         return "回滚未收敛: " + convergence.getMessage();
     }
@@ -770,51 +812,27 @@ public class DockerDeployStrategy implements DeployStrategy {
         return "exitCode=" + result.getExitCode();
     }
 
-    /** 拉取当前服务的镜像地址（形如 host/repo:tag 或额外带 @sha256:...） */
-    private String inspectCurrentImage(List<SshHost> sshHosts, String serviceName) {
-        try {
-            SshResult r = sshExecutor.executeCommandWithFailover(sshHosts,
-                    "docker service inspect " + serviceName +
-                            " --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'");
-            if (r.isSuccess() && r.hasOutput()) {
-                return r.getStdout().trim();
-            }
-        } catch (Exception e) {
-            log.debug("拉取当前镜像失败: {}", e.getMessage());
+    // 完整 Spec 包含环境变量和命令参数，禁止推送到实时日志。
+    private SshResult inspectService(List<SshHost> hosts, String name) {
+        return sshExecutor.executeCommandWithFailoverQuiet(hosts,
+                "docker service inspect " + name + " --format '{{json .}}'", 30_000);
+    }
+
+    private JSONObject parseInspect(SshResult result) {
+        if (result == null || !result.isSuccess() || !result.hasOutput() || result.isOutputTruncated()) {
+            throw new IllegalStateException("读取服务配置失败");
         }
-        return null;
-    }
-
-    /** 对比两个镜像地址是否为同一个，忽略 @sha256:... 摩要后缀 */
-    private boolean sameImage(String a, String b) {
-        if (a == null || b == null) return false;
-        return stripDigest(a).equals(stripDigest(b));
-    }
-
-    private String stripDigest(String image) {
-        int at = image.indexOf("@sha256:");
-        return at > 0 ? image.substring(0, at) : image;
-    }
-
-    /** 拉取当前服务的实际配置并反向提取为 dockerParams map，供 diff 使用 */
-    private Map<String, Object> inspectCurrentDockerParams(List<SshHost> sshHosts, String serviceName) {
         try {
-            SshResult r = sshExecutor.executeCommandWithFailover(sshHosts,
-                    "docker service inspect " + serviceName + " --format '{{json .}}'");
-            if (!r.isSuccess() || !r.hasOutput()) return new LinkedHashMap<>();
-            String out = r.getStdout().trim();
-            JSONObject json;
-            if (out.startsWith("[")) {
-                JSONArray arr = JSON.parseArray(out);
-                json = arr.isEmpty() ? null : arr.getJSONObject(0);
-            } else {
-                json = JSON.parseObject(out);
+            Object value = JSON.parse(result.getStdout().trim());
+            if (value instanceof JSONArray && ((JSONArray) value).size() == 1) {
+                value = ((JSONArray) value).get(0);
             }
-            return DockerParamsExtractor.extractFromInspect(json);
-        } catch (Exception e) {
-            log.warn("拉取当前服务[{}]配置失败，将退化为全量覆盖: {}", serviceName, e.getMessage());
-            return new LinkedHashMap<>();
+            if (value instanceof JSONObject) return (JSONObject) value;
+        } catch (RuntimeException e) {
+            // JSON 解析异常可能包含输入片段。
+            throw new IllegalStateException("解析服务配置失败");
         }
+        throw new IllegalStateException("服务配置格式错误");
     }
 
     private void appendDockerParamsFlags(StringBuilder cmd, Map<String, Object> dockerParams, boolean update) {

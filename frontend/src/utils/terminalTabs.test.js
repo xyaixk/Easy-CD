@@ -2,9 +2,32 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ref } from 'vue'
 import { useTerminalTabs } from '../composables/useTerminalTabs.js'
+import { findTerminalHost, terminalMetrics } from './terminalStats.js'
 
 const host = { id: 7, hostname: 'node', ip: '192.0.2.7', environmentId: 1 }
 const replica = { id: 'task-1', name: 'order.1', status: 'running', containerId: 'abc' }
+
+test('终端统计只匹配会话原环境的同一主机，不回退到开窗时的快照', () => {
+  const tab = { environmentId: 1, target: { host } }
+  const other = [{ ...host, environmentId: 2 }, { ...host, id: 8 }]
+  const latest = { ...host, id: '7', environmentId: '1', cpuPercent: 12.5 }
+  assert.equal(findTerminalHost(tab, other), undefined)
+  assert.equal(findTerminalHost(tab, [...other, latest]), latest)
+})
+
+test('主机概览区分零值和空采样，只有主机展示根分区', () => {
+  const rows = terminalMetrics({ host }, { cpuPercent: 0, memPercent: null, diskPercent: 48.03 })
+  assert.deepEqual(rows.map(row => row.value), ['0%', '—', '48%'])
+  assert.deepEqual(terminalMetrics({ host }, null).map(row => row.value), ['—', '—', '—'])
+})
+
+test('容器使用副本内存限额，不展示主机磁盘，不截断多核 CPU', () => {
+  const rows = terminalMetrics({ replica }, {
+    cpuPercent: 158.3, memPercent: 25, memoryUsage: 256 * 1024 ** 2, memoryLimit: 1024 ** 3, diskPercent: 99
+  })
+  assert.deepEqual(rows.map(row => row.value), ['158.3%', '25%'])
+  assert.equal(rows[1].hint, '256 MiB / 1 GiB')
+})
 
 test('连续打开相同主机复用正在连接的页签，主动新建后独立维护状态', () => {
   const dock = useTerminalTabs(ref(1))

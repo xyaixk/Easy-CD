@@ -24,6 +24,7 @@ import java.util.function.Consumer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -41,6 +42,8 @@ class DockerDeployStrategyTest {
     private static final Long ENVIRONMENT_ID = 1L;
     private static final String IMAGE = "registry.example.com/team/api:missing";
     private static final String SERVICE_NAME = "api";
+    private static final String SERVICE_ID = "service-id";
+    private static final String OLD_IMAGE = "registry.example.com/team/api:old";
 
     @Mock
     private EnvironmentMapper environmentMapper;
@@ -68,6 +71,20 @@ class DockerDeployStrategyTest {
     }
 
     @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void masksDeploymentExceptionInResultAndLocalLog(CapturedOutput output) {
+        when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
+                .thenThrow(new IllegalStateException("failed password=private-value"));
+
+        DeployResult result = strategy.deploy(createRequest());
+
+        assertFalse(result.getSuccess());
+        assertTrue(result.getMessage().contains("failed"));
+        assertFalse(result.getMessage().contains("private-value"));
+        assertFalse(output.getAll().contains("private-value"));
+    }
+
+    @Test
     void createStopsBeforeSwarmMutationWhenImagePullFails() {
         when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
                 .thenReturn(failure("service not found"));
@@ -86,13 +103,29 @@ class DockerDeployStrategyTest {
     }
 
     @Test
+    void requiresMatchingInspectSnapshotWithUsableSpecBeforeUpdate() {
+        when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
+                .thenReturn(success(SERVICE_ID));
+        for (SshResult snapshot : new SshResult[]{failure("offline"), success("invalid json"),
+                success("{\"ID\":\"service-id\"}"), success("{\"ID\":\"service-id\",\"Spec\":{}}"),
+                success(inspectJson().replace("\"" + OLD_IMAGE + "\"", "123")),
+                success(inspectJson().replace(SERVICE_ID, "changed"))}) {
+            when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), eq(inspectCommand()), anyInt()))
+                    .thenReturn(snapshot);
+            DeployResult result = strategy.deploy(updateRequest());
+            assertFalse(result.getSuccess());
+            assertTrue(result.getMessage().contains("取消更新"), result.getMessage());
+        }
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker pull "), anyInt());
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service update "), anyInt());
+    }
+
+    @Test
     void updateStopsBeforeSwarmMutationWhenChangedImagePullFails() {
         when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
                 .thenReturn(success("service-id"));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand())))
-                .thenReturn(success(inspectJson()));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(currentImageCommand())))
-                .thenReturn(success("registry.example.com/team/api:old@sha256:abc"));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), eq(inspectCommand()), anyInt()))
+                .thenReturn(success(inspectJson().replace(OLD_IMAGE, OLD_IMAGE + "@sha256:abc")));
         when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker pull " + IMAGE), anyInt()))
                 .thenReturn(failure("manifest unknown"));
 
@@ -117,7 +150,7 @@ class DockerDeployStrategyTest {
         when(convergenceMonitor.awaitDeployment(anyList(), eq(SERVICE_NAME), eq(IMAGE),
                 eq(null), eq(java.util.Collections.emptySet())))
                 .thenReturn(DockerServiceConvergenceMonitor.ConvergenceResult.converged("1/1"));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand())))
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), eq(inspectCommand()), anyInt()))
                 .thenReturn(success(inspectJson()));
 
         DeployResult result = strategy.deploy(createRequest());
@@ -131,10 +164,8 @@ class DockerDeployStrategyTest {
     void updateContinuesWhenChangedImagePullSucceeds() {
         when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
                 .thenReturn(success("service-id"));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand())))
-                .thenReturn(success(inspectJson()));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(currentImageCommand())))
-                .thenReturn(success("registry.example.com/team/api:old@sha256:abc"));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), eq(inspectCommand()), anyInt()))
+                .thenReturn(success(inspectJson().replace(OLD_IMAGE, OLD_IMAGE + "@sha256:abc")));
         when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker pull " + IMAGE), anyInt()))
                 .thenReturn(success("pulled"));
         when(convergenceMonitor.captureTaskIds(anyList(), eq(SERVICE_NAME)))
@@ -159,10 +190,8 @@ class DockerDeployStrategyTest {
     void updateSkipsPullWhenImageIsUnchanged() {
         when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
                 .thenReturn(success("service-id"));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand())))
-                .thenReturn(success(inspectJson()));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(currentImageCommand())))
-                .thenReturn(success(IMAGE + "@sha256:abc"));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), eq(inspectCommand()), anyInt()))
+                .thenReturn(success(inspectJson().replace(OLD_IMAGE, IMAGE + "@sha256:abc")));
         when(convergenceMonitor.captureTaskIds(anyList(), eq(SERVICE_NAME)))
                 .thenReturn(java.util.Collections.emptySet());
         when(sshExecutor.executeCommandWithFailover(
@@ -193,9 +222,9 @@ class DockerDeployStrategyTest {
         when(convergenceMonitor.awaitDeployment(anyList(), eq(SERVICE_NAME), eq(IMAGE),
                 eq(null), eq(java.util.Collections.emptySet())))
                 .thenReturn(DockerServiceConvergenceMonitor.ConvergenceResult.failed("3 个 task 拉取失败"));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker service rm " + SERVICE_NAME), anyInt()))
+        when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker service rm " + SERVICE_ID), anyInt()))
                 .thenReturn(success(SERVICE_NAME));
-        when(convergenceMonitor.awaitRemoval(anyList(), eq(SERVICE_NAME))).thenReturn(true);
+        when(convergenceMonitor.awaitRemovalById(anyList(), eq(SERVICE_ID))).thenReturn(true);
 
         DeployResult result = strategy.deploy(createRequest());
 
@@ -203,18 +232,17 @@ class DockerDeployStrategyTest {
         assertTrue(result.getMessage().contains("3 个 task 拉取失败"));
         assertTrue(result.getMessage().contains("已删除失败服务"));
         verify(sshExecutor).executeCommandWithFailover(
-                anyList(), eq("docker service rm " + SERVICE_NAME), anyInt());
+                anyList(), eq("docker service rm " + SERVICE_ID), anyInt());
     }
 
     @Test
     void updateRollsBackWhenWorkersCannotConverge() {
-        String previousImage = "registry.example.com/team/api:old@sha256:abc";
+        String previousImage = OLD_IMAGE + "@sha256:abc";
         when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
                 .thenReturn(success("service-id"));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand())))
-                .thenReturn(success(inspectJson()));
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq(currentImageCommand())))
-                .thenReturn(success(previousImage));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), eq(inspectCommand()), anyInt()))
+                .thenReturn(success(inspectJson().replace(OLD_IMAGE, previousImage)),
+                        success(failedUpdateJson().replace(OLD_IMAGE, previousImage)));
         when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker pull " + IMAGE), anyInt()))
                 .thenReturn(success("pulled"));
         when(convergenceMonitor.captureTaskIds(anyList(), eq(SERVICE_NAME)))
@@ -226,7 +254,7 @@ class DockerDeployStrategyTest {
                 eq(previousImage), eq(java.util.Collections.emptySet())))
                 .thenReturn(DockerServiceConvergenceMonitor.ConvergenceResult.failed("worker pull access denied"));
         when(sshExecutor.executeCommandWithFailover(anyList(),
-                eq("docker service update --rollback --detach " + SERVICE_NAME), anyInt()))
+                eq("docker service update --rollback --detach " + SERVICE_ID), anyInt()))
                 .thenReturn(success(SERVICE_NAME));
         when(convergenceMonitor.awaitRollback(anyList(), eq(SERVICE_NAME), eq(previousImage)))
                 .thenReturn(DockerServiceConvergenceMonitor.ConvergenceResult.converged("1/1"));
@@ -237,7 +265,7 @@ class DockerDeployStrategyTest {
         assertTrue(result.getMessage().contains("worker pull access denied"));
         assertTrue(result.getMessage().contains("已回滚到原服务版本"));
         verify(sshExecutor).executeCommandWithFailover(anyList(),
-                eq("docker service update --rollback --detach " + SERVICE_NAME), anyInt());
+                eq("docker service update --rollback --detach " + SERVICE_ID), anyInt());
     }
 
     @Test
@@ -248,11 +276,11 @@ class DockerDeployStrategyTest {
         assertFalse(result.getSuccess());
         assertTrue(result.getMessage().contains("已删除失败服务"));
         InOrder order = inOrder(sshExecutor, logWriter);
-        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), eq(10000));
-        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), eq(15000));
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), eq(10000), anyInt(), any());
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), eq(15000), anyInt());
         order.verify(logWriter).accept(argThat(this::isInitialSnapshot));
-        order.verify(sshExecutor).executeCommandWithFailover(anyList(), eq("docker service rm api"), anyInt());
-        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), contains("{{.Name}}"), anyInt());
+        order.verify(sshExecutor).executeCommandWithFailover(anyList(), eq("docker service rm " + SERVICE_ID), anyInt());
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), contains("--filter id=" + SERVICE_ID), anyInt());
     }
 
     @Test
@@ -276,11 +304,49 @@ class DockerDeployStrategyTest {
     @Test
     void keepsOriginalReasonWhenRemovalThrows() {
         prepareFailedDeployment(false);
-        when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker service rm api"), anyInt()))
+        when(sshExecutor.executeCommandWithFailover(anyList(), eq("docker service rm " + SERVICE_ID), anyInt()))
                 .thenThrow(new IllegalStateException("manager disconnected"));
         DeployResult result = deployWithLog(createRequest(), logWriter);
         assertTrue(result.getMessage().contains("已暂停"));
         assertTrue(result.getMessage().contains("manager disconnected"));
+    }
+
+    @Test
+    void skipsManualRollbackWhenSwarmStartedRollbackDuringDiagnostics() {
+        prepareFailedDeployment(true, success(failedUpdateJson().replace("paused", "rollback_started")));
+        DeployResult result = deployWithLog(updateRequest(), logWriter);
+
+        assertFalse(result.getSuccess());
+        assertTrue(result.getMessage().contains("自动回滚"));
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service update --rollback"), anyInt());
+    }
+
+    @Test
+    void refusesRollbackOfSameNameReplacement() {
+        prepareFailedDeployment(true, success(failedUpdateJson().replace(SERVICE_ID, "new-service-id")));
+        DeployResult result = deployWithLog(updateRequest(), logWriter);
+
+        assertTrue(result.getMessage().contains("服务 ID"));
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service update --rollback"), anyInt());
+    }
+
+    @Test
+    void refusesRollbackWhenPreviousSpecChangedEvenWithSameTargetImage() {
+        prepareFailedDeployment(true, success(failedUpdateJson().replace(OLD_IMAGE, "other:version")));
+        DeployResult result = deployWithLog(updateRequest(), logWriter);
+
+        assertTrue(result.getMessage().contains("版本"));
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service update --rollback"), anyInt());
+    }
+
+    @Test
+    void doesNotBlindlyRollbackWhenRecheckFails() {
+        prepareFailedDeployment(true, failure("manager unavailable"));
+        DeployResult result = deployWithLog(updateRequest(), logWriter);
+
+        assertTrue(result.getMessage().contains("已暂停"));
+        assertTrue(result.getMessage().contains("manager unavailable"));
+        verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service update --rollback"), anyInt());
     }
 
     @Test
@@ -292,8 +358,9 @@ class DockerDeployStrategyTest {
         assertTrue(result.getMessage().contains("已回滚到原服务版本"));
         InOrder order = inOrder(sshExecutor, logWriter);
         order.verify(logWriter).accept(argThat(this::isInitialSnapshot));
+        order.verify(sshExecutor).executeCommandWithFailoverQuiet(anyList(), startsWith("docker service inspect "), anyInt());
         order.verify(sshExecutor).executeCommandWithFailover(anyList(),
-                eq("docker service update --rollback --detach api"), anyInt());
+                eq("docker service update --rollback --detach " + SERVICE_ID), anyInt());
         verify(sshExecutor, never()).executeCommandWithFailover(anyList(), startsWith("docker service rm "), anyInt());
     }
 
@@ -313,28 +380,35 @@ class DockerDeployStrategyTest {
     }
 
     private void prepareFailedDeployment(boolean update) {
+        prepareFailedDeployment(update, success(failedUpdateJson()));
+    }
+
+    private void prepareFailedDeployment(boolean update, SshResult afterDiagnostics) {
         DockerServiceConvergenceMonitor monitor = new DockerServiceConvergenceMonitor(
                 sshExecutor, new DockerFailureDiagnosticsCollector(sshExecutor));
         strategy = new DockerDeployStrategy(environmentMapper, serviceMapper, sshExecutor, monitor);
-        String oldImage = "registry.example.com/team/api:old";
         when(sshExecutor.executeCommandWithFailover(anyList(), eq(serviceExistsCommand())))
-                .thenReturn(update ? success("id") : failure("not found"));
+                .thenReturn(update ? success(SERVICE_ID) : failure("not found"));
         if (update) {
-            when(sshExecutor.executeCommandWithFailover(anyList(), eq(inspectCommand()))).thenReturn(success(inspectJson()));
-            when(sshExecutor.executeCommandWithFailover(anyList(), eq(currentImageCommand()))).thenReturn(success(oldImage));
+            when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), anyInt()))
+                    .thenReturn(success("{\"ID\":\"old\"}"));
         }
-        when(sshExecutor.executeCommandWithFailover(anyList(), startsWith("docker "), anyInt())).thenReturn(success("ok"));
+        when(sshExecutor.executeCommandWithFailover(anyList(), startsWith("docker "), anyInt()))
+                .thenReturn(success(SERVICE_ID));
         when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service inspect "), anyInt()))
-                .thenReturn(success("{\"UpdateStatus\":{\"State\":\"paused\"}}"),
-                        update ? success("{\"Spec\":{\"TaskTemplate\":{\"ContainerSpec\":{\"Image\":\""
-                                + oldImage + "\"}}}}") : failure("not found"));
+                .thenReturn(update ? success(inspectJson()) : success(failedUpdateJson()),
+                        success(failedUpdateJson()), afterDiagnostics, success(inspectJson()));
         SshResult serviceRow = success("{\"Name\":\"api\",\"Replicas\":\"1/1\"}");
         when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ls "), anyInt()))
                 .thenReturn(serviceRow, update ? serviceRow : success(""));
         SshResult task = success("{\"ID\":\"new\",\"Node\":\"worker-01\",\"Error\":\"exit 1\"}");
-        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), anyInt()))
-                .thenReturn(update ? success("{\"ID\":\"old\"}") : task, task);
-        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), anyInt()))
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "),
+                anyInt(), anyInt(), any())).thenAnswer(call -> {
+            Consumer<String> listener = call.getArgument(4);
+            listener.accept(task.getStdout());
+            return task;
+        });
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), anyInt(), anyInt()))
                 .thenReturn(success("startup error password=secret-value"));
     }
 
@@ -379,13 +453,18 @@ class DockerDeployStrategyTest {
         return "docker service inspect " + SERVICE_NAME + " --format '{{json .}}'";
     }
 
-    private String currentImageCommand() {
-        return "docker service inspect " + SERVICE_NAME
-                + " --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'";
+    private String inspectJson() {
+        return "{\"ID\":\"" + SERVICE_ID + "\",\"Spec\":" + spec(OLD_IMAGE) + "}";
     }
 
-    private String inspectJson() {
-        return "{\"ID\":\"service-id\",\"Spec\":{\"Mode\":{\"Replicated\":{\"Replicas\":1}}}}";
+    private String failedUpdateJson() {
+        return "{\"ID\":\"" + SERVICE_ID + "\",\"UpdateStatus\":{\"State\":\"paused\"},"
+                + "\"Spec\":" + spec(IMAGE) + ",\"PreviousSpec\":" + spec(OLD_IMAGE) + "}";
+    }
+
+    private String spec(String image) {
+        return "{\"Mode\":{\"Replicated\":{\"Replicas\":1}},\"TaskTemplate\":{\"ContainerSpec\":{\"Image\":\""
+                + image + "\"}}}";
     }
 
     private SshResult success(String stdout) {

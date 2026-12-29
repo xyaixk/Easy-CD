@@ -17,9 +17,15 @@ export function listTasks(environmentId, limit = 50, beforeId = null) {
 /**
  * 查询任务详情（含完整命令日志）
  */
-export function getTask(id) {
+export function getTask(id, signal) {
   return request({
     url: `/task/${id}`,
+    signal,
     method: 'get'
   })
+}
+
+export function connectTaskLogs() {
+  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  return new WebSocket(`${protocol}//${location.host}/api/task/logs/live`)
 }

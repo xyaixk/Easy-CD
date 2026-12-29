@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Collections;
+import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -32,11 +33,11 @@ class DockerFailureDiagnosticsCollectorTest {
 
     @Test
     void filtersBaselineAndMasksCredentialsOnBothStreams() {
-        when(ssh.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), eq(10000)))
-                .thenReturn(new SshResult(0, "{\"ID\":\"old\",\"Node\":\"old-node\"}\n"
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), eq(10000), eq(400_000), any()))
+                .thenAnswer(taskLines("{\"ID\":\"old\",\"Node\":\"old-node\"}\n"
                         + "{\"ID\":\"new\",\"Node\":\"worker\",\"CurrentState\":\"Rejected\","
-                        + "\"Error\":\"DB_PASSWORD=abc123\"}", ""));
-        when(ssh.executeCommandWithFailoverQuiet(anyList(), contains("--tail 200"), eq(15000)))
+                        + "\"Error\":\"DB_PASSWORD=abc123\"}"));
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), contains("--tail 200"), eq(15000), eq(400_000)))
                 .thenReturn(new SshResult(0, "api.1.old@node | stale\napi.1.new@node | Authorization: Bearer abc123\n"
                         + "{\"token\":\"abc123\"}", "Connection refused http://me:abc123@db"));
         String snapshot = collect();
@@ -51,9 +52,9 @@ class DockerFailureDiagnosticsCollectorTest {
 
     @Test
     void preservesReasonAndStillCollectsWhenTaskQueryThrowsAndDriverFails() {
-        when(ssh.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), anyInt()))
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ps "), anyInt(), anyInt(), any()))
                 .thenThrow(new IllegalStateException("manager unavailable"));
-        when(ssh.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), anyInt()))
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service logs "), anyInt(), anyInt()))
                 .thenReturn(new SshResult(1, "", "not supported by logging driver"));
         String snapshot = collect();
         assertTrue(snapshot.contains("未收敛"));
@@ -63,8 +64,10 @@ class DockerFailureDiagnosticsCollectorTest {
 
     @Test
     void reportsTimeoutAndEmptyLogs() {
-        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt()))
-                .thenReturn(SshResult.timeout("task timeout"), new SshResult(0, "", ""));
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt(), anyInt()))
+                .thenReturn(new SshResult(0, "", ""));
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt(), anyInt(), any()))
+                .thenReturn(SshResult.timeout("task timeout"));
         String snapshot = collect();
         assertTrue(snapshot.contains("task timeout"));
         assertTrue(snapshot.contains("暂无应用日志"));
@@ -76,9 +79,10 @@ class DockerFailureDiagnosticsCollectorTest {
         for (int i = 0; i < 51; i++) {
             TaskLogContext.append(block);
         }
-        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt()))
-                .thenReturn(new SshResult(0, "{\"ID\":\"new\",\"Node\":\"worker\"}", ""),
-                        new SshResult(0, "discard-me" + String.join("", Collections.nCopies(6, block)) + "root cause", ""));
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt(), anyInt()))
+                .thenReturn(new SshResult(0, "discard-me" + String.join("", Collections.nCopies(6, block)) + "root cause", ""));
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt(), anyInt(), any()))
+                .thenAnswer(taskLines("{\"ID\":\"new\",\"Node\":\"worker\"}"));
         collect();
         TaskLogContext.append("[任务失败] 删除失败服务未完成");
         String snapshot = context.content();
@@ -91,10 +95,35 @@ class DockerFailureDiagnosticsCollectorTest {
     }
 
     @Test
+    void marksTruncationAndIgnoresMalformedTaskRowsWithoutEchoingFragments() {
+        ReflectionTestUtils.setField(collector, "maxLogLength", 1024);
+        SshResult tasks = new SshResult(0, "orphaned-secret\"}\n{\"ID\":\"new\",\"Node\":\"worker\"}", "");
+        SshResult logs = new SshResult(0, "", "");
+        ReflectionTestUtils.setField(logs, "outputTruncated", true);
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt(), eq(4096)))
+                .thenReturn(logs);
+        when(ssh.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt(), eq(4096), any()))
+                .thenAnswer(taskLines(tasks.getStdout()));
+        String snapshot = collect();
+        assertTrue(snapshot.contains("worker"));
+        assertTrue(snapshot.contains("截断"));
+        assertFalse(snapshot.contains("orphaned-secret"));
+        assertFalse(snapshot.contains("暂无应用日志"));
+    }
+
+    @Test
     void disabledSkipsBothCommands() {
         ReflectionTestUtils.setField(collector, "enabled", false);
         assertEquals("", collect());
         verifyNoInteractions(ssh);
+    }
+
+    private org.mockito.stubbing.Answer<SshResult> taskLines(String output) {
+        return call -> {
+            Consumer<String> listener = call.getArgument(4);
+            for (String line : output.split("\n")) listener.accept(line);
+            return new SshResult(0, "", "");
+        };
     }
 
     private String collect() {

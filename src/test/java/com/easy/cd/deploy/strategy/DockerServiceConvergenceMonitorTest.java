@@ -102,6 +102,33 @@ class DockerServiceConvergenceMonitorTest {
     }
 
     @Test
+    void automaticRollbackPausedDoesNotAuthorizeManualRollback() {
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service inspect"), anyInt()))
+                .thenReturn(success(inspect(IMAGE, "rollback_started")), success(inspect(IMAGE, "rollback_paused")));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ls"), anyInt()))
+                .thenReturn(success(serviceRow("0/1")));
+
+        DockerServiceConvergenceMonitor.ConvergenceResult result = monitor.awaitDeployment(
+                hosts(), SERVICE, IMAGE, "registry.example.com/team/api:old", Collections.emptySet());
+
+        assertFalse(result.isSuccess());
+        assertFalse(result.isRolledBack());
+        assertFalse(result.requiresManualRollback());
+        assertTrue(result.getMessage().contains("回滚已暂停"));
+    }
+
+    @Test
+    void rollbackRequiresPinnedDigestEvenWhenTagMatches() {
+        ReflectionTestUtils.setField(monitor, "compensationTimeoutMs", 1);
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service inspect"), anyInt()))
+                .thenReturn(success(inspect(IMAGE + "@sha256:new", "rollback_completed")));
+        when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), startsWith("docker service ls"), anyInt()))
+                .thenReturn(success(serviceRow("1/1")));
+
+        assertFalse(monitor.awaitRollback(hosts(), SERVICE, IMAGE + "@sha256:old").isSuccess());
+    }
+
+    @Test
     void recognizesCompletedAutomaticRollbackAsFailedDeploymentWithCompensation() {
         String previousImage = "registry.example.com/team/api:old";
         when(sshExecutor.executeCommandWithFailoverQuiet(anyList(), anyString(), anyInt()))

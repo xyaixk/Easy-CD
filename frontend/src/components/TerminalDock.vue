@@ -9,6 +9,8 @@ import { buildBlockingTaskMap } from '@/utils/deployTask'
 import toast from '@/utils/toast'
 import { isHostInEnvironment } from '@/utils/hostTerminal'
 import TerminalHostPicker from './TerminalHostPicker.vue'
+import TerminalStats from './TerminalStats.vue'
+import TerminalFiles from './TerminalFiles.vue'
 
 const TerminalPane = defineAsyncComponent(() => import('./TerminalDialog.vue'))
 const props = defineProps({
@@ -21,7 +23,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['height', 'login-expired'])
 const {
-  tabs, active, expanded, open: openTab, close, select, setStatus, reconnect, findTab, closeBlocked
+  tabs, active, expanded, open: openTab, close, select, setStatus, updateTab, reconnect, findTab, closeBlocked
 } = useTerminalTabs(toRef(props, 'environmentId'))
 const defaultTheme = createTerminalTheme()
 const environmentsById = computed(() => new Map(props.environments.map(({ id, name, color }) =>
@@ -29,28 +31,30 @@ const environmentsById = computed(() => new Map(props.environments.map(({ id, na
 )))
 const environmentName = id => environmentsById.value.get(String(id))?.name || `环境 ${id}`
 const themeFor = id => environmentsById.value.get(String(id))?.theme ?? defaultTheme
-const dockTheme = computed(() => themeFor(active.value?.environmentId ?? props.environmentId))
 const isCurrent = id => String(id) === String(props.environmentId)
 const canSsh = computed(() => !!props.token && environmentsById.value.has(String(props.environmentId)))
 const hosts = computed(() => props.hosts.filter(host => host.id && isHostInEnvironment(host, props.environmentId)))
-const shown = computed(() => props.visible && (canSsh.value || !!active.value))
+const shown = computed(() => props.visible && !!active.value)
 const statusLabels = { connecting: '连接中', connected: '已连接', closed: '已断开' }
-const counts = computed(() => Object.entries(statusLabels)
-  .map(([status, text]) => ({ text, count: tabs.value.filter(tab => tab.status === status).length }))
-  .filter(item => item.count)
-  .map(item => `${item.count} ${item.text}`).join('  /  '))
 
 const tabList = ref(null)
-const addButton = ref(null)
+const filePanels = ref([])
+const fileTabs = computed(() => tabs.value.filter(tab => tab.fileSession && tab.status === 'connected'))
+
+function dropFiles(tab, data) {
+  const panel = filePanels.value.find(item => item.id === tab.id)
+  if (panel) panel.drop(data, true)
+  else toast.warning('文件通道尚未就绪，请确认后端版本并重新连接终端')
+}
 const pickerAnchor = ref(null)
 const focusRequest = ref(0)
 const maximized = ref(false)
 const preferredHeight = ref('38dvh')
 const height = computed(() => {
   if (!shown.value) return '0px'
-  if (!expanded.value) return '48px'
+  if (!expanded.value) return 'calc(48px + var(--terminal-gap))'
   if (maximized.value) return '100dvh'
-  return `min(80dvh, max(220px, ${preferredHeight.value}))`
+  return `min(75dvh, max(200px, 100dvh - 340px), max(220px, ${preferredHeight.value}))`
 })
 
 useBodyScrollLock(() => shown.value && maximized.value && expanded.value)
@@ -62,11 +66,18 @@ watch(environmentsById, environments => {
     if (!environments.has(String(tab.environmentId))) close(tab.id)
   }
 })
-watch(shown, visible => { if (!visible) pickerAnchor.value = null })
-watch(() => active.value?.id, () => {
-  if (!active.value) maximized.value = false
-  const tab = tabList.value?.querySelector('.selected')
-  tab?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+watch(() => props.visible, visible => { if (!visible) pickerAnchor.value = null })
+watch([tabList, () => active.value?.id, () => props.environmentId], ([list, id], _, onCleanup) => {
+  if (id == null) {
+    maximized.value = false
+    return
+  }
+  const tab = list.querySelector('.selected')
+  // 旋转屏幕、收起面板或切换环境时，保持当前会话可见。
+  const observer = new ResizeObserver(() => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' }))
+  observer.observe(list)
+  observer.observe(tab)
+  onCleanup(() => observer.disconnect())
 }, { flush: 'post' })
 
 function canOpen({ host, serviceId, replica }, environmentId) {
@@ -84,7 +95,7 @@ function open(target, independent = false) {
   return true
 }
 
-defineExpose({ open })
+defineExpose({ open, showPicker })
 
 async function resume(tab, independent = false) {
   const { target, environmentId } = tab
@@ -110,12 +121,11 @@ async function resume(tab, independent = false) {
   else reconnect(tab.id)
 }
 
-function showPicker() {
-  if (canSsh.value) pickerAnchor.value = addButton.value.getBoundingClientRect().left
+function showPicker(button) {
+  if (canSsh.value && props.visible) pickerAnchor.value = button.getBoundingClientRect()
 }
 
 function toggle() {
-  if (!active.value) return showPicker()
   maximized.value = false
   expanded.value = !expanded.value
 }
@@ -139,13 +149,14 @@ function describe(tab) {
 </script>
 
 <template>
-  <section v-show="shown" class="terminal-dock" aria-label="终端工作区" :style="[dockTheme.style, { height }]">
+  <section v-show="shown" class="terminal-dock" :class="{ expanded: shown && expanded, maximized }"
+    aria-label="终端工作区" @dragover.prevent @drop.prevent>
     <div v-if="expanded && !maximized" class="resize-grip" title="拖动调整终端高度"
       @pointerdown.prevent="$event.currentTarget.setPointerCapture($event.pointerId)"
       @pointermove="resize" @dblclick="preferredHeight = '38dvh'"></div>
     <div class="dock-bar">
       <button class="brand" type="button" aria-label="终端" :aria-expanded="expanded" @click="toggle">
-        <svg viewBox="0 0 24 24"><path d="m4 5 6 6-6 6m8 2h8"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 6 6-6 6m8 2h8"/></svg>
         <span>终端</span>
       </button>
       <div ref="tabList" class="tab-list" role="group" aria-label="终端会话" @wheel="scrollTabs">
@@ -154,16 +165,10 @@ function describe(tab) {
           <button type="button" class="tab-label" :aria-pressed="tab.id === active?.id"
             :title="`${environmentName(tab.environmentId)} / ${tab.title} · ${describe(tab)} · ${statusLabels[tab.status]}`"
             @click="select(tab.id); focusRequest++">
-            <i class="dot" :class="tab.status"></i>
-            <svg v-if="tab.target.host" viewBox="0 0 24 24" aria-label="SSH">
-              <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 8l3 3-3 3m5 0h4"/>
-            </svg>
-            <svg v-else viewBox="0 0 24 24" aria-label="容器">
-              <path d="m12 2 9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5m-9 5v10"/>
-            </svg>
+            <i class="dot" :class="tab.status" role="img" :aria-label="statusLabels[tab.status]"></i>
             <span class="tab-caption">
-              <span class="environment truncate">
-                {{ environmentName(tab.environmentId) }}
+              <span class="environment truncate" :class="{ foreign: !isCurrent(tab.environmentId) }">
+                {{ isCurrent(tab.environmentId) ? '' : '跨环境 · ' }}{{ environmentName(tab.environmentId) }}
               </span>
               <span class="truncate">{{ tab.title }}</span>
             </span>
@@ -173,13 +178,13 @@ function describe(tab) {
             title="关闭会话" @click="close(tab.id)">×</button>
         </div>
       </div>
-      <button v-if="canSsh" ref="addButton" type="button" class="new-connection"
-        :style="themeFor(environmentId).style" :title="`新建 SSH 连接 · ${environmentName(environmentId)}`"
-        aria-label="新建 SSH 连接" @click="showPicker">
+      <button v-if="canSsh" type="button" class="new-connection"
+        :title="`新建 SSH 连接 · ${environmentName(environmentId)}`"
+        aria-label="新建 SSH 连接" aria-haspopup="dialog" @click="showPicker($event.currentTarget)">
         <svg viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg>
         <span>新建连接</span>
       </button>
-      <span class="summary" aria-live="polite">{{ counts }}</span>
+      <span class="spacer"></span>
       <button v-if="expanded" type="button" class="maximize" :aria-label="maximized ? '还原' : '全屏'"
         :title="maximized ? '还原' : '全屏'" @click="maximized = !maximized; focusRequest++">
         <svg viewBox="0 0 24 24">
@@ -196,45 +201,68 @@ function describe(tab) {
       :theme="themeFor(tab.environmentId).xterm" :style="themeFor(tab.environmentId).style"
       :focus-request="active?.id === tab.id ? focusRequest : 0"
       :host-token="token" :visible="shown && expanded && active?.id === tab.id"
+      @files="updateTab(tab.id, { fileSession: $event })" @directory="updateTab(tab.id, { cwd: $event })"
+      @drop-files="dropFiles(tab, $event)"
       @status="setStatus(tab.id, $event)" @login-expired="emit('login-expired')" />
-    <footer v-if="expanded && active" class="dock-footer">
-      <span class="state" :class="active.status">{{ statusLabels[active.status] }}</span>
-      <span class="truncate" :title="`${environmentName(active.environmentId)} / ${active.title} · ${describe(active)}`">
-        <strong>{{ environmentName(active.environmentId) }}</strong>
-        <small v-if="!isCurrent(active.environmentId)" class="cross-env">跨环境</small>
-        / {{ active.title }} · {{ describe(active) }}
+    <footer v-if="active" v-show="shown && expanded" class="dock-footer">
+      <span class="state" role="status"><i class="dot" :class="active.status"></i>{{ statusLabels[active.status] }}</span>
+      <strong v-if="!isCurrent(active.environmentId)" class="foreign truncate">{{ environmentName(active.environmentId) }}</strong>
+      <span class="address truncate" :title="`${environmentName(active.environmentId)} / ${active.title} · ${describe(active)}`">
+        {{ describe(active) }}
       </span>
-      <small v-if="active.target.host" class="idle-hint">30 分钟无输入自动断开</small>
+      <TerminalStats v-if="shown && expanded && active.status === 'connected'" :key="active.id"
+        :tab="active" :environment-name="environmentName(active.environmentId)"
+        :current="isCurrent(active.environmentId)" :hosts="hosts" />
+      <TerminalFiles v-for="tab in fileTabs" :key="tab.fileSession" ref="filePanels"
+        :tab="tab" :token="token" :environment-name="environmentName(tab.environmentId)"
+        :visible="shown && expanded && active.id === tab.id" />
+      <span class="spacer"></span>
+      <small v-if="active.target.host && active.status === 'connected'" class="idle-hint">30 分钟无输入自动断开</small>
       <button v-if="active.status === 'closed'" type="button" class="retry" @click="resume(active)">重新连接</button>
       <button v-else type="button" title="为同一目标新建独立会话" @click="resume(active, true)">＋ 新会话</button>
     </footer>
-    <TerminalHostPicker v-if="pickerAnchor !== null" :hosts="hosts" :environment-name="environmentName(environmentId)"
-      :anchor="pickerAnchor" :find-tab="findTab" @open="open" @reconnect="resume"
-      @close="pickerAnchor = null" />
   </section>
+  <TerminalHostPicker v-if="pickerAnchor" :hosts="hosts" :environment-name="environmentName(environmentId)"
+    :anchor="pickerAnchor" :find-tab="findTab" @open="open" @reconnect="resume"
+    @close="pickerAnchor = null" />
 </template>
 
 <style scoped>
 .terminal-dock {
   position: fixed;
   z-index: 120;
-  inset: auto 0 0;
-  /* xterm 使用虚拟滚动；由整个面板拦住到达边界后传给页面的滚动。 */
-  overflow: hidden;
-  overscroll-behavior: contain;
+  inset: auto var(--workspace-gutter) var(--terminal-gap);
+  max-width: calc(var(--content-max-width) - 2 * var(--workspace-gutter));
+  margin-inline: auto;
+  height: calc(var(--terminal-height) - var(--terminal-gap));
   display: flex;
   flex-direction: column;
-  --terminal-border: color-mix(in srgb, var(--terminal-accent) 23%, var(--terminal-bg));
-  color: #cbd5e1;
-  background: var(--terminal-bg);
-  box-shadow: 0 -2px 12px #0f172a19;
+  padding-inline: 14px;
+  overscroll-behavior: contain;
+  border-radius: 12px;
+  background: var(--bg-secondary);
+  box-shadow: 0 0 0 1px var(--border-color), 0 2px 12px #0f172a12;
   font-size: 14px;
+}
+/* 下缘留白遮住滚过的服务卡片，不让文字从面板下方露出。 */
+.terminal-dock:not(.maximized)::after {
+  content: '';
+  position: absolute;
+  inset: calc(100% + 1px) 0 auto;
+  height: var(--terminal-gap);
+  background: var(--bg-primary);
+}
+.terminal-dock.maximized {
+  inset: 0;
+  max-width: none;
+  height: 100dvh;
+  border-radius: 0;
+  padding-inline: 12px;
 }
 .resize-grip {
   position: absolute;
   inset: 0 0 auto;
   height: 8px;
-  z-index: 1;
   cursor: ns-resize;
   touch-action: none;
 }
@@ -245,30 +273,32 @@ function describe(tab) {
   width: 56px;
   height: 3px;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--terminal-accent) 64%, var(--terminal-bg));
+  background: var(--border-hover);
 }
-.resize-grip:hover::after, .resize-grip:active::after { background: var(--terminal-accent); width: 100%; }
-.dock-bar, .dock-footer, .tab-list, .session-tab, button {
+.resize-grip:hover::after, .resize-grip:active::after { background: var(--primary-color); width: 100%; }
+.dock-bar, .dock-footer, .tab-list, .session-tab, .state, button {
   display: flex;
   align-items: center;
+  gap: 8px;
 }
 .dock-bar {
   flex: 0 0 48px;
-  background: color-mix(in srgb, var(--terminal-accent) 10%, var(--terminal-bg));
   white-space: nowrap;
   user-select: none;
 }
+.expanded .dock-bar { flex-basis: 50px; }
 button {
-  height: 100%;
+  height: 34px;
   flex: none;
-  gap: 7px;
   background: transparent;
-  color: inherit;
-  padding: 0 13px;
-  font-size: 14px;
+  color: var(--text-secondary);
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 13px;
+  transition: background-color .15s, color .15s;
 }
-button:hover { color: white; background: var(--terminal-border); }
-button:focus-visible { outline: 2px solid var(--terminal-accent); outline-offset: -3px; }
+button:hover { color: var(--text-primary); background: var(--bg-hover); }
+button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 svg {
   flex: none;
   width: 17px;
@@ -279,107 +309,121 @@ svg {
   stroke-linejoin: round;
   stroke-linecap: round;
 }
-.brand { padding: 0 20px; font-weight: 600; color: white; }
-.brand svg, .new-connection { color: var(--terminal-accent); }
-.brand svg { width: 21px; height: 21px; }
+.brand { padding-left: 0; font-weight: 600; color: var(--text-primary); font-size: 14px; }
+.brand svg {
+  width: 28px;
+  height: 28px;
+  padding: 5px;
+  color: var(--primary-color);
+  background: var(--primary-light);
+  border-radius: 8px;
+}
 .tab-list {
   min-width: 0;
-  height: 48px;
+  height: 100%;
   overflow: auto hidden;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
-  scrollbar-color: var(--terminal-border) transparent;
+  scrollbar-color: var(--border-hover) transparent;
 }
 .session-tab {
-  height: 100%;
+  gap: 0;
   flex: none;
-  border-left: 1px solid var(--terminal-border);
-  padding-right: 6px;
+  max-width: 320px;
+  padding-right: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  --label-color: color-mix(in srgb, var(--env-color) 40%, var(--text-primary));
 }
-.selected {
-  color: white;
-  background: var(--terminal-bg);
-  box-shadow: inset 0 3px color-mix(in srgb, var(--env-color) 70%, white);
+.session-tab:hover { background: var(--bg-hover); }
+.session-tab.selected {
+  border-color: color-mix(in srgb, var(--env-color) 60%, var(--border-color));
+  background: color-mix(in srgb, var(--env-color) 11%, var(--bg-secondary));
 }
-.tab-label { padding-right: 8px; max-width: 295px; min-width: 0; }
+.tab-label { flex: 1; min-width: 0; color: var(--text-primary); }
+.tab-label:hover { background: transparent; }
+.selected .tab-label { font-weight: 600; }
 .tab-caption {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 7px;
-}
-.environment {
-  flex: none;
-  max-width: min(45%, 104px);
-  padding: 2px 6px;
-  border-radius: 4px;
-  color: var(--terminal-accent);
-  background: color-mix(in srgb, var(--env-color) 23%, var(--terminal-bg));
-  box-shadow: inset 3px 0 var(--env-color);
-  font-size: 12px;
-}
-.tab-label:hover { background: color-mix(in srgb, var(--env-color) 12%, transparent); }
-.tab-label small { color: var(--terminal-accent); }
-.dot { width: 8px; height: 8px; flex: none; border-radius: 50%; }
-.connected { color: #34d399; }
-.connecting { color: #fbbf24; }
-.closed { color: #a7b5ca; }
-.dot.closed { border: 1.5px solid currentColor; }
-.dot:not(.closed) { background: currentColor; }
-.close-tab {
-  width: 26px;
-  height: 26px;
-  justify-content: center;
-  padding: 0;
-  border-radius: 4px;
-  font-size: 18px;
-}
-.new-connection, .toggle { border-left: 1px solid var(--terminal-border); }
-.summary {
-  margin-left: auto;
-  padding: 0 16px;
-  font-size: 12px;
-  color: #b5c3d9;
-}
-.dock-footer {
-  flex: 0 0 42px;
-  gap: 16px;
-  padding: 0 16px;
-  white-space: nowrap;
-  border-top: 1px solid var(--terminal-border);
-  font-size: 13px;
+  gap: 9px;
 }
 .truncate {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.dock-footer .truncate { margin-right: auto; }
-.dock-footer button {
-  padding: 0 10px;
-  height: 29px;
-  font-size: 13px;
-  border: 1px solid var(--terminal-border);
-  color: var(--terminal-accent);
-  border-radius: 6px;
+.environment {
+  flex: none;
+  max-width: 128px;
+  font-size: 12px;
+  color: var(--label-color);
 }
-.dock-footer strong { color: var(--terminal-accent); }
-.cross-env { margin: 0 4px; font-size: 12px; }
-.dock-footer .retry { color: var(--terminal-bg); background: var(--terminal-accent); border: none; }
-.dock-footer .retry:hover { filter: brightness(1.1); }
-.idle-hint { color: #a7b5ca; font-size: 12px; }
-@media (max-width: 900px) {
-  .summary { font-size: 0; padding: 0; }
+.foreign { color: #a64d08; font-weight: 600; }
+.tab-label small { color: var(--label-color); }
+.dot { width: 8px; height: 8px; flex: none; border-radius: 50%; }
+.dot.connected { background: var(--success-color); }
+.dot.connecting { background: var(--warning-color); }
+.dot.closed { border: 1.5px solid var(--text-tertiary); }
+.close-tab {
+  width: 26px;
+  height: 26px;
+  justify-content: center;
+  padding: 0;
+  border-radius: 5px;
+  font-size: 18px;
+}
+.close-tab:hover { color: var(--danger-color); background: var(--bg-secondary); }
+.spacer { margin-left: auto; }
+.new-connection, .dock-footer button {
+  color: color-mix(in srgb, var(--primary-color) 75%, var(--text-primary));
+  font-weight: 600;
+}
+.new-connection:hover, .dock-footer button:hover { background: var(--primary-light); }
+.dock-footer {
+  flex: 0 0 42px;
+  gap: 16px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.state { flex: none; font-weight: 600; }
+.state:has(.connected) { color: #047857; }
+.dock-footer strong { max-width: 30%; }
+.dock-footer button { height: 30px; }
+.dock-footer .retry { color: white; background: var(--primary-gradient); }
+.idle-hint { font-size: 12px; }
+.address { max-width: 30%; font-family: Consolas, monospace; }
+@media (max-width: 1250px) {
   .idle-hint { display: none; }
 }
-@media (max-width: 600px) {
-  .dock-bar > button { padding: 0 10px; }
-  .dock-bar:has(.session-tab) > button span { display: none; }
-  .dock-bar:not(:has(.session-tab)) > .brand span { display: none; }
-  .tab-label { padding: 0 6px 0 9px; max-width: min(160px, 100vw - 200px); gap: 5px; }
-  .tab-caption { flex-direction: column; align-items: flex-start; gap: 1px; }
+@media (max-width: 900px) {
+  .new-connection span { display: none; }
+}
+@media (max-width: 420px) {
+  .dock-footer:has(.terminal-files) .address { display: none; }
+  .dock-footer:has(.terminal-files) .state { margin-right: auto; }
+}
+@media (max-width: 640px) {
+  .terminal-dock { padding-inline: 6px; }
+  .dock-bar { gap: 3px; }
+  .dock-bar > button { padding: 0 8px; }
+  .dock-bar > .brand, .toggle span { display: none; }
+  .session-tab { max-width: min(240px, 100vw - 178px); }
+  .tab-label { padding: 0 6px 0 9px; gap: 6px; height: 38px; }
+  .tab-caption { flex-direction: column; align-items: flex-start; gap: 0; }
   .tab-caption .truncate { max-width: 100%; }
-  .environment { padding: 0 4px 0 6px; font-size: 11px; }
-  .dock-footer { padding: 0 8px; gap: 8px; font-size: 12px; }
+  .environment { font-size: 11px; }
+  .tab-list { scrollbar-width: none; }
+  .dock-footer { gap: 8px; font-size: 12px; flex-basis: 38px; }
+  .dock-footer button { font-size: 12px; padding: 0 6px; }
+  .dock-footer .spacer { display: none; }
+  .address { max-width: none; margin-right: auto; }
+  .dock-footer strong + .address { display: none; }
+  .dock-footer strong { margin-right: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button { transition: none; }
 }
 </style>

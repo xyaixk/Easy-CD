@@ -13,6 +13,9 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.StringReader;
 import java.util.List;
 import java.util.Set;
 
@@ -52,8 +55,10 @@ public class DockerFailureDiagnosticsCollector {
             int limit = Math.max(1024, Math.min(maxLogLength, 800_000));
             String header = "========== 部署故障现场 ==========\n服务名称: " + service
                     + "\n部署镜像: " + image + "\n失败原因: " + reason + "\n";
-            String tasks = collectTasks(hosts, service, baselineTaskIds);
-            String logs = collectLogs(hosts, service, baselineTaskIds);
+            // UTF-8 每字符最多 4 字节，不能等 SSH 完整返回后才限制输出。
+            int maxOutputBytes = limit * 4;
+            String tasks = collectTasks(hosts, service, baselineTaskIds, maxOutputBytes);
+            String logs = collectLogs(hosts, service, baselineTaskIds, maxOutputBytes);
             String prefix = StringUtils.abbreviate(DeployLogSanitizer.mask(header), limit / 4)
                     + "\n========== Task 状态及节点 ==========\n"
                     + StringUtils.abbreviate(DeployLogSanitizer.mask(tasks), TRUNCATED, limit / 3)
@@ -71,31 +76,16 @@ public class DockerFailureDiagnosticsCollector {
         }
     }
 
-    private String collectTasks(List<SshHost> hosts, String service, Set<String> baseline) {
+    private String collectTasks(List<SshHost> hosts, String service, Set<String> baseline, int maxOutputBytes) {
+        StringBuilder tasks = new StringBuilder();
         try {
             SshResult result = sshExecutor.executeCommandWithFailoverQuiet(hosts,
-                    "docker service ps " + service + " --no-trunc --format '{{json .}}'", taskTimeoutMs);
-            StringBuilder tasks = new StringBuilder();
+                    "docker service ps " + service + " --no-trunc --format '{{json .}}'", taskTimeoutMs,
+                    maxOutputBytes, line -> {
+                        if (tasks.length() < maxOutputBytes / 4) appendNewTask(tasks, baseline, line);
+                    });
             if (!result.isSuccess()) {
                 tasks.append("Task 查询失败: ").append(result.getStderr()).append('\n');
-            }
-            for (String line : StringUtils.defaultString(result.getStdout()).split("\\r?\\n")) {
-                if (line.trim().isEmpty()) {
-                    continue;
-                }
-                try {
-                    JSONObject task = JSON.parseObject(line);
-                    if (baseline.contains(task.getString("ID"))) {
-                        continue;
-                    }
-                    for (String key : TASK_FIELDS) {
-                        tasks.append(key).append(": ").append(StringUtils.defaultIfBlank(task.getString(key), "-"))
-                                .append('\n');
-                    }
-                    tasks.append('\n');
-                } catch (RuntimeException e) {
-                    tasks.append("未解析的 Task 行: ").append(line).append('\n');
-                }
             }
             return tasks.length() == 0 ? "暂无本次部署的 Task 信息" : tasks.toString();
         } catch (RuntimeException e) {
@@ -103,12 +93,31 @@ public class DockerFailureDiagnosticsCollector {
         }
     }
 
-    private String collectLogs(List<SshHost> hosts, String service, Set<String> baseline) {
+    private void appendNewTask(StringBuilder tasks, Set<String> baseline, String line) {
+        if (line.trim().isEmpty()) return;
+        try {
+            JSONObject task = JSON.parseObject(line);
+            if (task == null || StringUtils.isBlank(task.getString("ID"))) {
+                tasks.append("已忽略无 ID 的 Task 行\n");
+                return;
+            }
+            if (baseline.contains(task.getString("ID"))) return;
+            for (String key : TASK_FIELDS) {
+                tasks.append(key).append(": ").append(StringUtils.defaultIfBlank(task.getString(key), "-"))
+                        .append('\n');
+            }
+            tasks.append('\n');
+        } catch (RuntimeException e) {
+            tasks.append("已忽略无法解析的 Task 行\n");
+        }
+    }
+
+    private String collectLogs(List<SshHost> hosts, String service, Set<String> baseline, int maxOutputBytes) {
         try {
             int tail = Math.max(1, Math.min(logTail, 1000));
             String command = "docker service logs --timestamps --no-trunc --no-color --tail " + tail
                     + " " + service + " 2>&1";
-            SshResult result = sshExecutor.executeCommandWithFailoverQuiet(hosts, command, logTimeoutMs);
+            SshResult result = sshExecutor.executeCommandWithFailoverQuiet(hosts, command, logTimeoutMs, maxOutputBytes);
             String output = StringUtils.defaultString(result.getStdout());
             if (StringUtils.isNotBlank(result.getStderr())) {
                 output += "\n" + result.getStderr();
@@ -116,19 +125,24 @@ public class DockerFailureDiagnosticsCollector {
             if (!baseline.isEmpty()) {
                 output = excludeBaseline(output, baseline);
             }
+            if (result.isOutputTruncated()) {
+                output = TRUNCATED + output;
+            }
             if (!result.isSuccess()) {
                 return "应用日志采集失败 (exit " + result.getExitCode() + "): " + output;
             }
             return StringUtils.isBlank(output) ? "暂无应用日志" : output;
-        } catch (RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             return "应用日志采集异常: " + e.getMessage();
         }
     }
 
     // --no-trunc 保留 service.slot.taskId@node 前缀；无前缀的 Docker 错误信息仍需保留。
-    private String excludeBaseline(String output, Set<String> baseline) {
+    private String excludeBaseline(String output, Set<String> baseline) throws IOException {
         StringBuilder current = new StringBuilder();
-        for (String line : output.split("\\r?\\n")) {
+        BufferedReader lines = new BufferedReader(new StringReader(output));
+        String line;
+        while ((line = lines.readLine()) != null) {
             int separator = line.indexOf('|');
             int at = line.indexOf('@');
             if (at > 0 && at < separator) {
