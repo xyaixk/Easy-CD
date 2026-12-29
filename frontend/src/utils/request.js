@@ -32,8 +32,11 @@ request.interceptors.response.use(
     }
   },
   error => {
-    if (error.response?.status === 401) {
+    // 切换账号后，旧请求的 401 不应清除新账号的凭据。
+    const token = getToken()
+    if (error.response?.status === 401 && token && error.config?.headers?.Authorization === `Bearer ${token}`) {
       clearAuth()
+      window.dispatchEvent(new Event('auth-expired'))
     }
     const message = error.response?.data?.message || error.message || '请求错误'
     console.error('请求错误:', message)

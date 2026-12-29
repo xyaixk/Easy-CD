@@ -12,6 +12,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jcraft.jsch.ChannelShell;
+import com.jcraft.jsch.JSchException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -157,7 +158,7 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
                 pump.start();
             }
         } finally {
-            if (client.shell == null) shell.disconnect();
+            if (client.shell == null) disconnectShell(shell);
         }
     }
 
@@ -218,7 +219,7 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
         WebSocketSession socket = client.socket;
         synchronized (client) {
             if (!clients.remove(socket.getId(), client)) return;
-            if (client.shell != null) client.shell.disconnect();
+            if (client.shell != null) disconnectShell(client.shell);
         }
         log.info("宿主机 SSH 已关闭: userId={}, hostId={}, session={}, code={}",
                 client.user == null ? null : client.user.getUserId(), client.hostId, socket.getId(), status.getCode());
@@ -226,6 +227,18 @@ public class HostTerminalWebSocketHandler extends TextWebSocketHandler {
             if (socket.isOpen()) socket.close(status);
         } catch (IOException e) {
             log.debug("宿主机 WebSocket 关闭失败: session={}", socket.getId(), e);
+        }
+    }
+
+    private void disconnectShell(ChannelShell shell) {
+        try {
+            shell.disconnect();
+        } finally {
+            try {
+                shell.getSession().disconnect();
+            } catch (JSchException e) {
+                log.warn("宿主机 SSH 通道缺少关联会话", e);
+            }
         }
     }
 

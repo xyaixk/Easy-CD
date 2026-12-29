@@ -11,6 +11,7 @@ import com.easy.cd.util.SshExecutor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jcraft.jsch.ChannelShell;
 import com.jcraft.jsch.JSchException;
+import com.jcraft.jsch.Session;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -40,6 +41,7 @@ class HostTerminalWebSocketHandlerTest {
     private final SshExecutor ssh = mock(SshExecutor.class);
     private final WebSocketSession socket = mock(WebSocketSession.class);
     private final ChannelShell shell = mock(ChannelShell.class);
+    private final Session terminalSession = mock(Session.class);
     private final HostTerminalWebSocketHandler handler = new HostTerminalWebSocketHandler(
             sessions, hosts, environments, new TerminalTargetHostResolver(discovery), ssh, new ObjectMapper());
     private final String token = sessions.createSession(LoginUser.builder().username("operator").userId(7L).build());
@@ -65,7 +67,9 @@ class HostTerminalWebSocketHandlerTest {
         node.setNodeId("node");
         node.setIp(host.getIp());
         when(discovery.discover(env)).thenReturn(Collections.singletonList(node));
+        when(discovery.refresh(env)).thenReturn(Collections.singletonList(node));
         when(ssh.newShellChannel(any())).thenReturn(shell);
+        when(shell.getSession()).thenReturn(terminalSession);
         when(shell.getOutputStream()).thenReturn(stdin);
         when(shell.getInputStream()).thenReturn(new PipedInputStream(output));
     }
@@ -95,6 +99,8 @@ class HostTerminalWebSocketHandlerTest {
     @Test
     void authenticatedUserGetsOnlyStoredNodeAndInteractivePty() throws Exception {
         connect();
+        verify(discovery).refresh(any());
+        verify(discovery, never()).discover(any());
         verify(ssh).newShellChannel(argThat(h -> "ops@192.0.2.8:22".equals(h.getKey())));
         verify(shell).setPtyType("xterm-256color");
         verify(shell).connect(anyInt());
@@ -106,6 +112,26 @@ class HostTerminalWebSocketHandlerTest {
         handler.afterConnectionClosed(socket, CloseStatus.NORMAL);
         handler.destroy();
         verify(shell).disconnect();
+        verify(terminalSession).disconnect();
+    }
+
+    @Test
+    void rejectsReusedIpEvenWhenCachedNodeStillMatches() throws Exception {
+        NodeDiscoveryService.NodeInfo replacement = new NodeDiscoveryService.NodeInfo();
+        replacement.setIp(host.getIp());
+        replacement.setNodeId("replacement");
+        when(discovery.refresh(any())).thenReturn(Collections.singletonList(replacement));
+        connect();
+        verify(socket).close(any(CloseStatus.class));
+        verifyNoInteractions(ssh);
+    }
+
+    @Test
+    void failedRefreshDoesNotFallBackToCachedNode() throws Exception {
+        when(discovery.refresh(any())).thenReturn(Collections.emptyList());
+        connect();
+        verify(socket).close(any(CloseStatus.class));
+        verifyNoInteractions(ssh);
     }
 
     @Test
@@ -148,6 +174,7 @@ class HostTerminalWebSocketHandlerTest {
         }).when(shell).connect(anyInt());
         connect();
         verify(shell).disconnect();
+        verify(terminalSession).disconnect();
         verify(socket, never()).sendMessage(any());
         verify(socket).close(argThat(status -> status.getCode() == 1008));
     }
@@ -168,6 +195,7 @@ class HostTerminalWebSocketHandlerTest {
         handler.handleTransportError(socket, new IllegalStateException());
         handler.afterConnectionClosed(socket, CloseStatus.SERVER_ERROR);
         verify(shell).disconnect();
+        verify(terminalSession).disconnect();
     }
 
     @Test
@@ -218,6 +246,7 @@ class HostTerminalWebSocketHandlerTest {
         verify(socket, timeout(2000)).close(CloseStatus.NORMAL);
         verify(socket).sendMessage(new BinaryMessage(new byte[] {1, 2}));
         verify(shell).disconnect();
+        verify(terminalSession).disconnect();
     }
 
     @Test
@@ -225,6 +254,7 @@ class HostTerminalWebSocketHandlerTest {
         doThrow(new JSchException("secret")).when(shell).connect(anyInt());
         connect();
         verify(shell).disconnect();
+        verify(terminalSession).disconnect();
         verify(socket).close(argThat(status -> status.getCode() == 1011 && !status.getReason().contains("secret")));
         verify(socket, never()).sendMessage(any());
     }

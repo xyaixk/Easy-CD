@@ -113,8 +113,11 @@ function toggle() {
 
 watch(
   () => props.environmentId,
-  () => refresh({ blocking: true }),
-  { immediate: false }
+  () => {
+    hosts.value = []
+    refreshFailed.value = false
+    void refresh({ blocking: true })
+  }
 )
 
 onMounted(() => {

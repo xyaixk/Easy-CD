@@ -35,8 +35,11 @@ public class TerminalTargetHostResolver {
         if (address == null || nodeId == null || environment == null || host.getEnvironmentId() == null
                 || !host.getEnvironmentId().equals(environment.getId())) return null;
 
-        for (NodeInfo node : nodeDiscoveryService.discover(environment)) {
-            if (nodeId.equals(node.getNodeId()) && address.equals(node.getIp())) {
+        // 监控记录和发现缓存可能同时过期，建连时只信任实时结果。
+        List<NodeInfo> nodes = nodeDiscoveryService.refresh(environment);
+        if (nodes == null) return null;
+        for (NodeInfo node : nodes) {
+            if (node != null && nodeId.equals(node.getNodeId()) && address.equals(node.getIp())) {
                 return resolve(environment, null, address);
             }
         }

@@ -1,4 +1,4 @@
-const TOKEN_KEY = 'cd_token'
+export const TOKEN_KEY = 'cd_token'
 const USER_KEY = 'cd_user'
 
 export function getToken() {

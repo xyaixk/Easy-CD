@@ -5,10 +5,12 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { getToken } from '@/utils/auth'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
+import { sendHostInput } from '@/utils/hostTerminal'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
   host: { type: Object, default: null },
+  hostToken: { type: String, default: '' },
   serviceId: { type: [Number, String], default: null },
   replica: { type: Object, default: () => ({}) }
 })
@@ -76,7 +78,8 @@ const initTerminal = () => {
   // 键盘输入 -> 后端（'0' 前缀）
   term.onData((data) => {
     if (connStatus.value === 'connected' && ws?.readyState === WebSocket.OPEN) {
-      ws.send('0' + data)
+      if (props.host) sendHostInput(ws, data)
+      else ws.send('0' + data)
     }
   })
 
@@ -104,7 +107,9 @@ const connect = () => {
   }
   ws.onopen = () => {
     if (!props.host) return ready()
-    ws.send(JSON.stringify({ hostId: props.host.id, token: getToken() }))
+    // 握手期间若其他标签页切换了账号，不能用新账号打开旧终端。
+    if (!props.hostToken || props.hostToken !== getToken()) return ws.close()
+    ws.send(JSON.stringify({ hostId: props.host.id, token: props.hostToken }))
   }
   ws.onmessage = (event) => {
     if (!term) return

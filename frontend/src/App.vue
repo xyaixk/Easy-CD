@@ -34,7 +34,7 @@ import {
   saveServiceLayout,
   updateServiceGroup
 } from '@/api/serviceGroup'
-import { clearAuth, getToken, setAuth } from '@/utils/auth'
+import { clearAuth, getToken, setAuth, TOKEN_KEY } from '@/utils/auth'
 import {
   buildBlockingTaskMap,
   getServiceTaskKey,
@@ -45,6 +45,7 @@ import { enrichServiceMetrics } from '@/api/monitor'
 import { applyServiceLayout } from '@/utils/serviceLayout'
 import { mapServiceDetail, removeServiceCard, upsertServiceCard } from '@/utils/serviceCardState'
 import { useMinimumVisible } from '@/composables/useMinimumVisible'
+import { isHostInEnvironment } from '@/utils/hostTerminal'
 
 // 环境列表
 const environments = ref([])
@@ -174,7 +175,8 @@ const TerminalDialog = defineAsyncComponent(() => import('./components/TerminalD
 const terminalHost = ref(null)
 
 const openHostTerminal = (host) => {
-  if (!canOpenHostTerminal.value || !host?.id) return
+  if (!canOpenHostTerminal.value || currentUser.value.token !== getToken()) return
+  if (!host?.id || !isHostInEnvironment(host, selectedEnv.value)) return
   terminalHost.value = host
 }
 
@@ -217,15 +219,26 @@ const handleConfirmConfig = async (configData) => {
   }
 }
 
+let loginEpoch = 0
+
+const reloadForUser = async (user, blocking = false) => {
+  const epoch = ++loginEpoch
+  currentUser.value = user
+  if (user) showLoginDialog.value = false
+  showHostDetail.value = false
+  serviceDataEpoch += 1
+  services.value = []
+  serviceGroups.value = []
+  await loadEnvironments()
+  if (epoch === loginEpoch) await loadServices({ blocking })
+}
+
 const handleLogin = async (formData) => {
   try {
     loginLoading.value = true
     const result = await loginApi(formData)
     setAuth(result)
-    currentUser.value = result
-    showLoginDialog.value = false
-    await loadEnvironments()
-    await loadServices()
+    await reloadForUser(result)
     toast.success(`登录成功，欢迎 ${result.username}`)
   } catch (error) {
     console.error('登录失败:', error)
@@ -235,34 +248,49 @@ const handleLogin = async (formData) => {
   }
 }
 
-const resetLogin = async () => {
-  currentUser.value = null
-  showHostDetail.value = false
-  services.value = []
-  serviceGroups.value = []
-  await loadEnvironments()
-  await loadServices()
-}
+async function syncLoginState(event) {
+  if (event?.type === 'storage' && event.key !== TOKEN_KEY && event.key !== null) return
+  const token = getToken()
+  if (!token) return reloadForUser(null, !event)
+  if (token === currentUser.value?.token) return
 
-function syncLoginState() {
-  if (currentUser.value && currentUser.value.token !== getToken()) void resetLogin()
+  // 验证期间关闭旧账号的终端，过期响应不得恢复旧账号或清除后续登录。
+  const epoch = ++loginEpoch
+  currentUser.value = null
+  try {
+    const user = await getCurrentUserApi()
+    if (epoch !== loginEpoch || token !== getToken()) return
+    if (user?.token !== token) throw new Error('登录凭据不匹配')
+    setAuth(user)
+    return reloadForUser(user, !event)
+  } catch (error) {
+    if (epoch !== loginEpoch || token !== getToken()) return
+    console.error('恢复登录态失败:', error)
+    clearAuth()
+    return reloadForUser(null, !event)
+  }
 }
 
 const handleHostLoginExpired = () => {
-  if (currentUser.value?.token === getToken()) clearAuth()
+  if (currentUser.value?.token !== getToken()) return
+  clearAuth()
   toast.warning('登录已失效，请重新登录后使用 SSH 终端')
-  void resetLogin()
+  void reloadForUser(null)
 }
 
 const handleLogout = async () => {
+  const token = currentUser.value?.token
+  if (!token || token !== getToken()) return
   try {
     await logoutApi()
   } catch (error) {
     console.error('退出登录失败:', error)
   } finally {
-    clearAuth()
-    await resetLogin()
-    toast.success('已退出登录')
+    if (token === getToken()) {
+      clearAuth()
+      await reloadForUser(null)
+      toast.success('已退出登录')
+    }
   }
 }
 
@@ -372,8 +400,10 @@ const handleConfirmEnvironment = async (data) => {
 
 // 加载环境列表
 const loadEnvironments = async () => {
+  const epoch = loginEpoch
   try {
     const data = await listEnvironments()
+    if (epoch !== loginEpoch) return
     environments.value = data
     if (data.length > 0) {
       // 尝试从 localStorage 读取上次选中的环境
@@ -607,27 +637,16 @@ watch(currentEnvironmentInfo, (env) => {
 // 页面加载时获取环境列表和服务列表
 onMounted(async () => {
   window.addEventListener('storage', syncLoginState)
-  const token = getToken()
-  if (token) {
-    try {
-      const user = await getCurrentUserApi()
-      setAuth(user)
-      currentUser.value = user
-    } catch (error) {
-      console.error('恢复登录态失败:', error)
-      clearAuth()
-      currentUser.value = null
-    }
-  }
-
-  await loadEnvironments()
-  await loadServices({ blocking: true })
+  window.addEventListener('auth-expired', syncLoginState)
+  await syncLoginState()
   startAutoRefresh()
 })
 
 // 页面卸载时清理定时器
 onUnmounted(() => {
   window.removeEventListener('storage', syncLoginState)
+  window.removeEventListener('auth-expired', syncLoginState)
+  loginEpoch += 1
   stopAutoRefresh()
 })
 
@@ -1176,6 +1195,7 @@ const handleConfirmService = async (serviceData) => {
       v-if="terminalHost && canOpenHostTerminal"
       :key="terminalHost.id"
       :host="terminalHost"
+      :host-token="currentUser.token"
       visible
       @login-expired="handleHostLoginExpired"
       @update:visible="terminalHost = null"

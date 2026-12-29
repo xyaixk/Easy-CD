@@ -476,9 +476,17 @@ public class SshExecutor {
         throw lastException != null ? lastException : new RuntimeException("所有 SSH 节点流式执行失败");
     }
 
-    /** 每个交互终端独占一个通道，关闭时只释放通道，保留监控共用的 SSH 连接。 */
+    /** 终端独占 Session，避免慢客户端阻塞部署和监控。调用方须同时释放通道和 Session。 */
     public ChannelShell newShellChannel(SshHost host) throws JSchException {
-        return (ChannelShell) getOrCreateSession(host).openChannel("shell");
+        Session session = connectSession(host);
+        try {
+            ChannelShell shell = (ChannelShell) session.openChannel("shell");
+            if (shell == null) throw new JSchException("SSH shell 通道创建失败");
+            return shell;
+        } catch (JSchException | RuntimeException e) {
+            session.disconnect();
+            throw e;
+        }
     }
 
     /**
@@ -500,34 +508,29 @@ public class SshExecutor {
                 return session;
             }
 
-            JSch jsch = new JSch();
-
-            // 密钥认证（直接传入私钥文本）
-            if (host.getPrivateKey() != null && !host.getPrivateKey().isEmpty()) {
-                jsch.addIdentity(host.getKey(), host.getPrivateKey().getBytes(), null, null);
-            }
-
-            session = jsch.getSession(host.getUsername(), host.getHost(), host.getPort());
-
-            // 密码认证
-            if (host.getPassword() != null && !host.getPassword().isEmpty()) {
-                session.setPassword(host.getPassword());
-            }
-
-            // 跳过 host key 检查（内网环境）
-            Properties config = new Properties();
-            config.put("StrictHostKeyChecking", "no");
-            session.setConfig(config);
-
-            session.setServerAliveInterval(60_000); // 保活
-            session.setServerAliveCountMax(3);
-            session.connect(CONNECT_TIMEOUT);
-
+            session = connectSession(host);
             sessionPool.put(key, session);
             log.info("SSH 连接建立成功: {}", key);
 
             return session;
         }
+    }
+
+    Session connectSession(SshHost host) throws JSchException {
+        JSch jsch = new JSch();
+        if (host.getPrivateKey() != null && !host.getPrivateKey().isEmpty()) {
+            jsch.addIdentity(host.getKey(), host.getPrivateKey().getBytes(), null, null);
+        }
+
+        Session session = jsch.getSession(host.getUsername(), host.getHost(), host.getPort());
+        if (host.getPassword() != null && !host.getPassword().isEmpty()) {
+            session.setPassword(host.getPassword());
+        }
+        session.setConfig("StrictHostKeyChecking", "no");
+        session.setServerAliveInterval(60_000);
+        session.setServerAliveCountMax(3);
+        session.connect(CONNECT_TIMEOUT);
+        return session;
     }
 
     /**
