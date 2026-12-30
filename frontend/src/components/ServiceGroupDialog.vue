@@ -1,6 +1,8 @@
 <script setup>
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import ServiceGroupIcon from './ServiceGroupIcon.vue'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
+import { groupNavIcon, isValidNavIcon } from '@/utils/groupNavigation'
 
 const props = defineProps({
   visible: {
@@ -25,6 +27,9 @@ useBodyScrollLock(() => props.visible)
 
 const emit = defineEmits(['close', 'confirm'])
 const name = ref('')
+const navIcon = ref('')
+const iconValid = computed(() => isValidNavIcon(navIcon.value))
+const preview = computed(() => iconValid.value ? groupNavIcon(name.value, navIcon.value) : '?')
 const nameInput = ref(null)
 
 watch(
@@ -32,6 +37,7 @@ watch(
   async ([visible]) => {
     if (!visible) return
     name.value = props.group?.name || ''
+    navIcon.value = props.group?.navIcon || ''
     await nextTick()
     nameInput.value?.focus()
     nameInput.value?.select()
@@ -45,8 +51,8 @@ const close = () => {
 
 const submit = () => {
   const normalizedName = name.value.trim()
-  if (!normalizedName || props.loading) return
-  emit('confirm', normalizedName)
+  if (!normalizedName || !iconValid.value || props.loading) return
+  emit('confirm', { name: normalizedName, navIcon: navIcon.value.trim() })
 }
 </script>
 
@@ -55,26 +61,44 @@ const submit = () => {
     <div v-if="visible" class="group-dialog-mask">
       <form class="group-dialog" @submit.prevent="submit">
         <header class="group-dialog-header">
-          <h3>{{ mode === 'edit' ? '重命名分组' : '新建分组' }}</h3>
+          <h3>{{ mode === 'edit' ? '编辑分组' : '新建分组' }}</h3>
           <button type="button" class="icon-button" aria-label="关闭" @click="close">×</button>
         </header>
 
         <div class="group-dialog-body">
           <label for="service-group-name">分组名称</label>
-          <input
-            id="service-group-name"
-            ref="nameInput"
-            v-model="name"
-            maxlength="50"
-            autocomplete="off"
-            placeholder="请输入分组名称"
-          >
-          <span class="character-count">{{ name.length }}/50</span>
+          <div class="name-field">
+            <input
+              id="service-group-name"
+              ref="nameInput"
+              v-model="name"
+              maxlength="50"
+              autocomplete="off"
+              placeholder="请输入分组名称"
+            >
+            <span class="character-count">{{ name.length }}/50</span>
+          </div>
+          <label for="group-nav-icon">导航图标 <span class="optional">选填</span></label>
+          <div class="icon-field">
+            <input
+              id="group-nav-icon"
+              v-model="navIcon"
+              autocomplete="off"
+              placeholder="留空使用分组名称首字"
+              aria-describedby="nav-icon-hint"
+              :aria-invalid="!iconValid"
+            >
+            <span>预览</span>
+            <ServiceGroupIcon class="icon-preview" :text="preview" />
+          </div>
+          <p id="nav-icon-hint" :class="{ invalid: !iconValid }" aria-live="polite">
+            {{ iconValid ? '最多 4 个字，支持汉字、英文字母和数字。' : '请留空或输入 1～4 个汉字、英文字母或数字。' }}
+          </p>
         </div>
 
         <footer class="group-dialog-footer">
           <button type="button" class="button secondary" :disabled="loading" @click="close">取消</button>
-          <button type="submit" class="button primary" :disabled="!name.trim() || loading">
+          <button type="submit" class="button primary" :disabled="!name.trim() || !iconValid || loading">
             {{ loading ? '保存中…' : '保存' }}
           </button>
         </footer>
@@ -141,7 +165,6 @@ const submit = () => {
 }
 
 .group-dialog-body {
-  position: relative;
   display: grid;
   gap: 0.55rem;
   padding: 1.5rem;
@@ -168,12 +191,46 @@ const submit = () => {
   box-shadow: 0 0 0 3px var(--primary-light);
 }
 
+.name-field {
+  position: relative;
+  margin-bottom: 0.5rem;
+}
+
 .character-count {
   position: absolute;
-  right: 2.2rem;
-  bottom: 2.25rem;
+  right: 0.9rem;
+  top: 50%;
+  transform: translateY(-50%);
   color: var(--text-tertiary);
   font-size: 0.75rem;
+  pointer-events: none;
+}
+
+.optional, .icon-field, #nav-icon-hint {
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 400;
+}
+
+.icon-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 36px;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.icon-field input {
+  padding-right: 0.5rem;
+}
+
+.icon-preview {
+  background: var(--primary-color);
+  color: white;
+  border-radius: 8px;
+}
+
+#nav-icon-hint.invalid {
+  color: var(--danger-color);
 }
 
 .group-dialog-footer {

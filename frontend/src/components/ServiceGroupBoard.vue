@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Sortable from 'sortablejs'
 import ServiceCard from './ServiceCard.vue'
+import ServiceGroupNavigation from './ServiceGroupNavigation.vue'
 import LoadingOverlay from './LoadingOverlay.vue'
 import { buildServiceBuckets, createServiceLayout } from '@/utils/serviceLayout'
 import {
@@ -12,6 +13,7 @@ import {
 } from '@/utils/serviceGroupCollapse'
 
 const props = defineProps({
+  toolbar: HTMLElement,
   environmentId: {
     type: Number,
     required: true
@@ -111,6 +113,10 @@ const toggleGroupCollapsed = groupId => {
   } catch (error) {
     console.warn(`保存环境 ${props.environmentId} 的分组折叠缓存失败:`, error)
   }
+}
+
+const expandGroup = groupId => {
+  if (isGroupCollapsed(groupId)) toggleGroupCollapsed(groupId)
 }
 
 const closeGroupMenu = () => {
@@ -275,7 +281,12 @@ onUnmounted(() => {
   <div
     ref="boardRoot"
     class="service-group-board"
-    :class="{ 'drag-disabled': dragDisabled, 'layout-saving': layoutSaving, 'is-loading': loading }"
+    :class="{
+      'has-navigation': groups.length > 0,
+      'drag-disabled': dragDisabled,
+      'layout-saving': layoutSaving,
+      'is-loading': loading
+    }"
     :aria-busy="loading"
   >
     <div ref="namedGroupsRoot" class="named-groups">
@@ -357,7 +368,7 @@ onUnmounted(() => {
                   <path d="M12 20h9"/>
                   <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L8 18l-4 1 1-4Z"/>
                 </svg>
-                <span>重命名</span>
+                <span>编辑分组</span>
               </button>
               <button
                 class="danger"
@@ -410,6 +421,7 @@ onUnmounted(() => {
     <section
       v-if="ungroupedBucket"
       class="service-group ungrouped-service-group"
+      data-group-id="ungrouped"
       :class="{ collapsed: isGroupCollapsed(null) }"
     >
       <header class="group-header">
@@ -469,6 +481,14 @@ onUnmounted(() => {
       </div>
     </section>
 
+    <ServiceGroupNavigation
+      v-if="groups.length && boardRoot && toolbar"
+      :key="environmentId"
+      :board="boardRoot"
+      :toolbar="toolbar"
+      :buckets="buckets"
+      @expand="expandGroup"
+    />
     <div v-if="dragDisabled && services.length > 0" class="drag-disabled-hint">
       搜索或筛选状态下暂不支持拖动排序
     </div>
@@ -486,6 +506,13 @@ onUnmounted(() => {
 
 .service-group-board {
   position: relative;
+}
+
+@media (min-width: 1151px) {
+  .service-group-board.has-navigation {
+    grid-template-columns: minmax(0, 1fr) 52px;
+    column-gap: 10px;
+  }
 }
 
 .service-group-board.is-loading {
@@ -525,6 +552,7 @@ onUnmounted(() => {
 
 .group-heading h2 {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--text-primary);
   font-size: 1rem;
 }
@@ -716,7 +744,7 @@ onUnmounted(() => {
 .drag-disabled-hint,
 .layout-saving-hint {
   position: fixed;
-  right: 1.5rem;
+  right: calc(1.5rem + var(--locked-scrollbar-width, 0px));
   bottom: calc(1.5rem + var(--terminal-height, 0px));
   z-index: 10;
   padding: 0.6rem 0.85rem;
@@ -730,6 +758,11 @@ onUnmounted(() => {
 
 .layout-saving-hint {
   color: var(--primary-color);
+}
+
+.has-navigation > :is(.drag-disabled-hint, .layout-saving-hint) {
+  right: calc(5rem + var(--locked-scrollbar-width, 0px));
+  max-width: calc(100vw - 6rem);
 }
 
 .group-ghost,

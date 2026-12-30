@@ -6,6 +6,32 @@ import {
   createServiceLayout,
   sortServiceGroups
 } from './serviceLayout.js'
+import { groupNavIcon, isValidNavIcon, currentGroupKey } from './groupNavigation.js'
+
+test('导航图标优先使用自定义文字，历史分组及未分组回退到名称首字', () => {
+  assert.equal(groupNavIcon('接入层', ' 网 '), '网')
+  assert.equal(groupNavIcon(' 接入层', ''), '接')
+  assert.equal(groupNavIcon('未分组'), '未')
+  assert.equal(groupNavIcon('𠮷祥'), '𠮷')
+  assert.equal(groupNavIcon(''), '?')
+})
+
+test('导航图标可留空，最多四个汉字、英文字母或数字，支持混排', () => {
+  for (const value of ['', ' ', '网', '网络', '服务端', '订单中心', 'A', 'a2', 'API', 'HTTP', '网关01', '𠮷祥如意']) {
+    assert.ok(isValidNavIcon(value), value)
+  }
+  for (const value of ['订单中心组', 'ABCDE', '网关001', 'a-', '★', 'a b']) {
+    assert.ok(!isValidNavIcon(value), value)
+  }
+})
+
+test('滚动定位以工具栏下沿为准，滚到底部时高亮最后一组', () => {
+  const sections = [{ key: '2', top: 196 }, { key: '1', top: 400 }, { key: 'ungrouped', top: 610 }]
+  assert.equal(currentGroupKey(sections, 150, false), '2')
+  assert.equal(currentGroupKey(sections, 400, false), '1')
+  assert.equal(currentGroupKey(sections, 410, true), 'ungrouped')
+  assert.equal(currentGroupKey([], 50, true), undefined)
+})
 
 test('sortServiceGroups 按 sortOrder 和 id 排序且不修改原数组', () => {
   const groups = [

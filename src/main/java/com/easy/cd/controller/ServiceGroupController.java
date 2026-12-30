@@ -35,7 +35,7 @@ public class ServiceGroupController {
     @PutMapping("/{id}")
     public Result<ServiceGroupVO> update(@PathVariable Long id,
                                          @RequestBody ServiceGroupUpdateDTO updateDTO) {
-        log.info("重命名服务分组, id={}, name={}", id, updateDTO.getName());
+        log.info("更新服务分组, id={}, name={}", id, updateDTO.getName());
         return Result.success(serviceGroupService.update(id, updateDTO));
     }
 

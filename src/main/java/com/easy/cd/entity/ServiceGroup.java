@@ -18,6 +18,8 @@ public class ServiceGroup {
 
     private String name;
 
+    private String navIcon;
+
     private Integer sortOrder;
 
     private LocalDateTime createdTime;

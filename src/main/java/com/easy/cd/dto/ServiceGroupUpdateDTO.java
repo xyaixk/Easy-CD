@@ -6,4 +6,6 @@ import lombok.Data;
 public class ServiceGroupUpdateDTO {
 
     private String name;
+
+    private String navIcon;
 }

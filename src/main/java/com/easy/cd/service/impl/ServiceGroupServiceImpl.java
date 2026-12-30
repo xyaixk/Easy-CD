@@ -59,6 +59,7 @@ public class ServiceGroupServiceImpl implements ServiceGroupService {
         Long environmentId = createDTO.getEnvironmentId();
         requireEnvironment(environmentId);
         String name = normalizeName(createDTO.getName());
+        String navIcon = normalizeNavIcon(createDTO.getNavIcon());
         validateNameUnique(environmentId, null, name);
 
         int nextSortOrder = 0;
@@ -72,6 +73,7 @@ public class ServiceGroupServiceImpl implements ServiceGroupService {
         ServiceGroup group = new ServiceGroup();
         group.setEnvironmentId(environmentId);
         group.setName(name);
+        group.setNavIcon(navIcon);
         group.setSortOrder(nextSortOrder);
         group.setCreatedTime(now);
         group.setUpdatedTime(now);
@@ -89,6 +91,10 @@ public class ServiceGroupServiceImpl implements ServiceGroupService {
         String name = normalizeName(updateDTO.getName());
         validateNameUnique(group.getEnvironmentId(), id, name);
 
+        // 旧客户端只提交名称；显式提交空字符串才恢复默认首字。
+        if (updateDTO.getNavIcon() != null) {
+            group.setNavIcon(normalizeNavIcon(updateDTO.getNavIcon()));
+        }
         group.setName(name);
         group.setUpdatedTime(LocalDateTime.now());
         serviceGroupMapper.updateById(group);
@@ -281,6 +287,14 @@ public class ServiceGroupServiceImpl implements ServiceGroupService {
             throw new BusinessException("服务分组不存在: " + id);
         }
         return group;
+    }
+
+    private String normalizeNavIcon(String value) {
+        String icon = value == null ? "" : value.trim();
+        if (!icon.isEmpty() && !icon.matches("[\\p{IsHan}A-Za-z0-9]{1,4}")) {
+            throw new BusinessException("导航图标最多 4 个字，仅支持汉字、英文字母和数字");
+        }
+        return icon;
     }
 
     private String normalizeName(String name) {

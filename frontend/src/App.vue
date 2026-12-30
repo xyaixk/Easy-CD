@@ -77,6 +77,7 @@ const serviceDialogMode = ref('create')
 
 // 服务分组与布局
 const serviceGroups = ref([])
+const serviceToolbar = ref(null)
 const showGroupDialog = ref(false)
 const groupDialogMode = ref('create')
 const currentGroup = ref(null)
@@ -699,21 +700,22 @@ const closeGroupDialog = () => {
   if (!groupDialogLoading.value) showGroupDialog.value = false
 }
 
-const handleConfirmGroup = async (name) => {
+const handleConfirmGroup = async ({ name, navIcon }) => {
   if (!selectedEnv.value) return
 
   groupDialogLoading.value = true
   try {
     if (groupDialogMode.value === 'edit') {
-      const updatedGroup = await updateServiceGroup(currentGroup.value.id, { name })
+      const updatedGroup = await updateServiceGroup(currentGroup.value.id, { name, navIcon })
       serviceGroups.value = serviceGroups.value.map(group =>
         group.id === updatedGroup.id ? updatedGroup : group
       )
-      toast.success(`分组已重命名为「${updatedGroup.name}」`)
+      toast.success(`分组「${updatedGroup.name}」已更新`)
     } else {
       const createdGroup = await createServiceGroup({
         environmentId: selectedEnv.value,
-        name
+        name,
+        navIcon
       })
       serviceGroups.value = [...serviceGroups.value, createdGroup]
       toast.success(`分组「${createdGroup.name}」创建成功`)
@@ -1003,7 +1005,7 @@ const handleConfirmService = async (serviceData) => {
 
       <section class="service-workspace" aria-label="服务管理">
         <!-- 搜索和操作栏 -->
-        <div class="toolbar">
+        <div ref="serviceToolbar" class="toolbar">
           <div class="search-box">
             <svg class="search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="11" cy="11" r="8"/>
@@ -1083,6 +1085,7 @@ const handleConfirmService = async (serviceData) => {
 
         <ServiceGroupBoard
           v-if="selectedEnv && (shouldShowServiceBoard || servicesBlockingLoadingVisible)"
+          :toolbar="serviceToolbar"
           :environment-id="selectedEnv"
           :services="filteredServices"
           :groups="serviceGroups"

@@ -1,6 +1,7 @@
 package com.easy.cd.service.impl;
 
 import com.easy.cd.dto.ServiceGroupCreateDTO;
+import com.easy.cd.dto.ServiceGroupUpdateDTO;
 import com.easy.cd.dto.ServiceLayoutUpdateDTO;
 import com.easy.cd.entity.AppService;
 import com.easy.cd.entity.Environment;
@@ -70,12 +71,68 @@ class ServiceGroupServiceImplTest {
         ServiceGroupCreateDTO dto = new ServiceGroupCreateDTO();
         dto.setEnvironmentId(1L);
         dto.setName("  Production  ");
+        dto.setNavIcon(" P1 ");
 
         ServiceGroupVO created = service.create(dto);
 
         assertEquals(12L, created.getId());
         assertEquals("Production", created.getName());
+        assertEquals("P1", created.getNavIcon());
         assertEquals(4, created.getSortOrder());
+    }
+
+    @Test
+    void groupIconCanBeEditedRetainedByOldClientsAndCleared() {
+        ServiceGroup group = group(7L, 1L, "接入层", 0);
+        when(serviceGroupMapper.selectById(7L)).thenReturn(group);
+        ServiceGroupUpdateDTO dto = new ServiceGroupUpdateDTO();
+        dto.setName("接入层");
+        dto.setNavIcon("网");
+        assertEquals("网", service.update(7L, dto).getNavIcon());
+        dto.setNavIcon(null);
+        dto.setName("入口");
+        assertEquals("网", service.update(7L, dto).getNavIcon());
+        dto.setNavIcon(" ");
+        assertEquals("", service.update(7L, dto).getNavIcon());
+        verify(serviceGroupMapper, times(3)).updateById(group);
+    }
+
+    @Test
+    void missingIconDefaultsToEmptyAndListReturnsCustomIcons() {
+        when(environmentMapper.selectById(1L)).thenReturn(environment(1L));
+        ServiceGroup existing = group(1L, 1L, "接入层", 0);
+        existing.setNavIcon("网");
+        when(serviceGroupMapper.selectList(any())).thenReturn(Collections.singletonList(existing));
+        ServiceGroupCreateDTO dto = new ServiceGroupCreateDTO();
+        dto.setEnvironmentId(1L);
+        dto.setName("订单中心");
+        assertEquals("", service.create(dto).getNavIcon());
+        assertEquals("网", service.listByEnvironment(1L).get(0).getNavIcon());
+    }
+
+    @Test
+    void acceptsUpToFourCharactersInNavigationIcon() {
+        ServiceGroup group = group(7L, 1L, "订单中心", 0);
+        when(serviceGroupMapper.selectById(7L)).thenReturn(group);
+        ServiceGroupUpdateDTO dto = new ServiceGroupUpdateDTO();
+        dto.setName("订单中心");
+        for (String icon : Arrays.asList("订单", "服务端", "订单中心", "HTTP", "网关01", "𠮷祥如意")) {
+            dto.setNavIcon(icon);
+            assertEquals(icon, service.update(7L, dto).getNavIcon());
+        }
+    }
+
+    @Test
+    void rejectsInvalidNavigationIconsBeforeWriting() {
+        when(environmentMapper.selectById(1L)).thenReturn(environment(1L));
+        ServiceGroupCreateDTO dto = new ServiceGroupCreateDTO();
+        dto.setEnvironmentId(1L);
+        dto.setName("订单中心");
+        for (String icon : Arrays.asList("订单中心组", "abcde", "网关001", "!", "a b")) {
+            dto.setNavIcon(icon);
+            assertThrows(BusinessException.class, () -> service.create(dto));
+        }
+        verify(serviceGroupMapper, never()).insert(any(ServiceGroup.class));
     }
 
     @Test

@@ -14,6 +14,8 @@ public class ServiceGroupVO {
 
     private String name;
 
+    private String navIcon;
+
     private Integer sortOrder;
 
     public static ServiceGroupVO from(ServiceGroup group) {
@@ -21,6 +23,7 @@ public class ServiceGroupVO {
                 .id(group.getId())
                 .environmentId(group.getEnvironmentId())
                 .name(group.getName())
+                .navIcon(group.getNavIcon())
                 .sortOrder(group.getSortOrder())
                 .build();
     }

@@ -69,6 +69,7 @@ CREATE TABLE `service_group` (
   `id` bigint NOT NULL AUTO_INCREMENT COMMENT '分组ID',
   `environment_id` bigint NOT NULL COMMENT '所属环境ID',
   `name` varchar(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL COMMENT '分组名称',
+  `nav_icon` varchar(4) NOT NULL DEFAULT '' COMMENT '导航图标，空值使用分组名称首字',
   `sort_order` int NOT NULL DEFAULT 0 COMMENT '分组展示顺序',
   `created_time` datetime NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
   `updated_time` datetime NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',

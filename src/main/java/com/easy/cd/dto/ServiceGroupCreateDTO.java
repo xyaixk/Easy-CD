@@ -8,4 +8,6 @@ public class ServiceGroupCreateDTO {
     private Long environmentId;
 
     private String name;
+
+    private String navIcon;
 }
