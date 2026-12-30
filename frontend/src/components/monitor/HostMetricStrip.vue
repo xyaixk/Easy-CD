@@ -16,7 +16,9 @@ const props = defineProps({
 const emit = defineEmits(['host-click', 'ssh'])
 
 const hosts = ref([])
-defineExpose({ orderedHosts: hosts })
+const rolePriority = host => host.swarmRole?.toLowerCase() === 'manager' ? 0 : 1
+const orderedHosts = computed(() => [...hosts.value].sort((a, b) => rolePriority(a) - rolePriority(b)))
+defineExpose({ orderedHosts })
 const collapsed = ref(false)
 const loading = ref(false)
 const blockingLoading = ref(false)
@@ -190,7 +192,7 @@ onBeforeUnmount(() => stopTimer())
       </div>
       <div v-else class="cards-scroll">
         <HostSimpleCard
-          v-for="h in hosts"
+          v-for="h in orderedHosts"
           :key="h.id"
           :host="h"
           :can-ssh="canSsh"
@@ -421,6 +423,10 @@ onBeforeUnmount(() => stopTimer())
 }
 
 @media (min-width: 1101px) {
+  .cards-scroll {
+    overscroll-behavior-y: contain;
+  }
+
   .btn-toggle {
     display: none;
   }

@@ -13,7 +13,8 @@ const props = defineProps({
   }
 })
 
-useBodyScrollLock(() => props.visible)
+const overlayVisible = ref(props.visible)
+useBodyScrollLock(overlayVisible)
 
 const emit = defineEmits(['update:visible', 'confirm'])
 
@@ -182,7 +183,7 @@ const handleConfirm = () => {
 
 <template>
   <Teleport to="body">
-    <Transition name="dialog-fade">
+    <Transition name="dialog-fade" @before-enter="overlayVisible = true" @after-leave="overlayVisible = false">
       <div v-if="visible" class="dialog-overlay">
         <div class="dialog-container" @click.stop>
           <div class="dialog-header">
