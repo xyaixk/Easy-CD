@@ -1,7 +1,9 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, watch, nextTick } from 'vue'
 import { fetchContext } from '@/api/logs'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
+import { handleConsoleKeydown } from '@/utils/consoleShortcuts'
+import { formatTime } from '@/utils/logConsole'
 
 // anchor 为日志行对象（需 containerName + tsNanos）
 const props = defineProps({
@@ -13,6 +15,7 @@ useBodyScrollLock(() => props.visible)
 const emit = defineEmits(['update:visible'])
 
 const isLoading = ref(false)
+const bodyRef = ref(null)
 const items = ref([])
 const anchorIndex = ref(-1)
 const contextLimit = ref(50)
@@ -50,17 +53,13 @@ watch(() => props.visible, (v) => {
     items.value = []
     anchorIndex.value = -1
     contextLimit.value = 50
+    nextTick(() => bodyRef.value?.focus())
     load()
   }
 })
 
 const handleClose = () => emit('update:visible', false)
 
-const formatTime = (iso) => {
-  if (!iso) return ''
-  const d = new Date(iso); const pad = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
 const levelClass = (lv) => ({
   'lvl-DEBUG': lv === 'DEBUG', 'lvl-INFO': lv === 'INFO',
   'lvl-WARN':  lv === 'WARN',  'lvl-ERROR': lv === 'ERROR'
@@ -102,7 +101,7 @@ const levelClass = (lv) => ({
             <span v-if="errorMsg" class="err-text">{{ errorMsg }}</span>
           </div>
 
-          <div class="ctx-body">
+          <div ref="bodyRef" class="ctx-body" tabindex="0" @keydown="handleConsoleKeydown">
             <div v-if="isLoading && !items.length" class="state-block">
               <div class="spinner"></div><p>查询中...</p>
             </div>

@@ -1,6 +1,7 @@
 <script setup>
-import { ref, watch } from 'vue'
+import { ref, watch, nextTick } from 'vue'
 import { fetchTrace } from '@/api/logs'
+import { handleConsoleKeydown } from '@/utils/consoleShortcuts'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -12,6 +13,7 @@ const props = defineProps({
 const emit = defineEmits(['update:visible'])
 
 const isLoading = ref(false)
+const bodyRef = ref(null)
 const items = ref([])
 const errorMsg = ref('')
 
@@ -39,7 +41,11 @@ const load = async () => {
 }
 
 watch(() => [props.visible, props.traceId], ([v]) => {
-  if (v) { items.value = []; load() }
+  if (v) {
+    items.value = []
+    nextTick(() => bodyRef.value?.focus())
+    load()
+  }
 })
 
 const handleClose = () => emit('update:visible', false)
@@ -86,7 +92,7 @@ const levelClass = (lv) => ({
           <span class="hit-count">{{ items.length }} 条命中（锚点 ±30 分钟）</span>
         </div>
 
-        <div class="panel-body">
+        <div ref="bodyRef" class="panel-body" tabindex="0" @keydown="handleConsoleKeydown">
           <div v-if="isLoading" class="state-block">
             <div class="spinner"></div><p>查询中...</p>
           </div>

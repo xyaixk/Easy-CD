@@ -1,5 +1,7 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
+import { handleConsoleKeydown } from '@/utils/consoleShortcuts'
+import { copyLogSelection, formatTime, shortTrace } from '@/utils/logConsole'
 
 // logs 为时间正序数组（旧上新下），行带唯一 key
 const props = defineProps({
@@ -12,6 +14,7 @@ const props = defineProps({
 const emit = defineEmits(['loadOlder', 'showContext', 'showTrace'])
 
 const bodyRef = ref(null)
+const consoleView = ref(null)
 const followTail = ref(true)
 
 // ============ 虚拟列表（定高行） ============
@@ -78,15 +81,10 @@ watch(() => props.logs, async () => {
 // ============ 行详情（底部面板，不影响定高虚拟滚动） ============
 const selectedRow = ref(null)
 const selectRow = (row) => {
+  if (window.getSelection()?.type === 'Range') return
   selectedRow.value = selectedRow.value?.key === row.key ? null : row
 }
 
-const formatTime = (iso) => {
-  if (!iso) return ''
-  const d = new Date(iso); const pad = (n) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
-}
-const shortTrace = (t) => (t ? t.slice(0, 8) + '…' : '-')
 const levelClass = (lv) => ({
   'lvl-DEBUG': lv === 'DEBUG', 'lvl-INFO': lv === 'INFO',
   'lvl-WARN':  lv === 'WARN',  'lvl-ERROR': lv === 'ERROR'
@@ -95,7 +93,9 @@ const levelClass = (lv) => ({
 
 <template>
   <div class="log-list">
-    <div class="result-body" ref="bodyRef" @scroll="onScroll">
+    <div class="result-body" ref="bodyRef" tabindex="0" @scroll="onScroll"
+      @keydown="handleConsoleKeydown($event, consoleView)"
+      @copy="copyLogSelection($event, consoleView, logs)">
       <!-- 顶部：加载更早 -->
       <div v-if="!live && hasMore" class="load-older" :style="{ height: '36px' }">
         <button class="older-btn" :disabled="loadingOlder" @click="emit('loadOlder')">
@@ -111,14 +111,16 @@ const levelClass = (lv) => ({
         <p>{{ live ? '等待新日志...' : '无匹配的日志' }}</p>
       </div>
 
-      <!-- 控制台视图 -->
-      <div v-else class="console-view">
-        <div v-if="useVirtual && topPad > 0" :style="{ height: topPad + 'px' }"></div>
-        <div v-for="row in visibleLogs" :key="row.key" class="console-line"
-          :class="{ selected: selectedRow?.key === row.key }" @click="selectRow(row)"><!--
-       --><span class="c-time">{{ formatTime(row.timestamp) }}</span> <span class="c-lv" :class="levelClass(row.level)">{{ (row.level || '').padEnd(5, ' ') }}</span> <span class="c-svc">{{ row.service }}</span> <span class="c-thread">[{{ row.thread }}]</span> <span class="c-logger">{{ row.logger }}</span> <span class="c-trace"><a v-if="row.traceId" href="#" @click.stop.prevent="emit('showTrace', row)">({{ shortTrace(row.traceId) }})</a><span v-else>(-)</span></span> <span class="c-msg">{{ row.bizMessage || row.message }}</span>
+      <!-- 全选边界固定在外层，虚拟滚动替换行时不改变选区。 -->
+      <div v-else ref="consoleView">
+        <div class="console-view">
+          <div v-if="useVirtual && topPad > 0" :style="{ height: topPad + 'px' }"></div>
+          <div v-for="row in visibleLogs" :key="row.key" class="console-line"
+            :class="{ selected: selectedRow?.key === row.key }" @click="selectRow(row)"><!--
+         --><span class="c-time">{{ formatTime(row.timestamp) }}</span> <span class="c-lv" :class="levelClass(row.level)">{{ (row.level || '').padEnd(5, ' ') }}</span> <span class="c-svc">{{ row.service }}</span> <span class="c-thread">[{{ row.thread }}]</span> <span class="c-logger">{{ row.logger }}</span> <span class="c-trace"><a v-if="row.traceId" href="#" @click.stop.prevent="emit('showTrace', row)">({{ shortTrace(row.traceId) }})</a><span v-else>(-)</span></span> <span class="c-msg">{{ row.bizMessage || row.message }}</span>
+          </div>
+          <div v-if="useVirtual && bottomPad > 0" :style="{ height: bottomPad + 'px' }"></div>
         </div>
-        <div v-if="useVirtual && bottomPad > 0" :style="{ height: bottomPad + 'px' }"></div>
       </div>
     </div>
 
@@ -152,7 +154,7 @@ const levelClass = (lv) => ({
         <div><span class="k">thread</span><span class="v mono">{{ selectedRow.thread }}</span></div>
         <div><span class="k">traceId</span><span class="v mono">{{ selectedRow.traceId || '-' }}</span></div>
       </div>
-      <pre class="detail-message">{{ selectedRow.message }}</pre>
+      <pre class="detail-message" tabindex="0" @keydown="handleConsoleKeydown">{{ selectedRow.message }}</pre>
     </div>
 
     <!-- 底部状态栏 -->

@@ -5,6 +5,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import '@xterm/xterm/css/xterm.css'
 import { getServiceLogInstances, getServiceLogsWsUrl } from '@/api/service'
 import { useBodyScrollLock } from '@/composables/useBodyScrollLock'
+import { attachTerminalShortcuts } from '@/utils/consoleShortcuts'
 import {
   canFollowLogTarget,
   formatServiceLogInstanceLabel,
@@ -133,8 +134,10 @@ const initTerminal = () => {
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
   term.open(termRef.value)
+  attachTerminalShortcuts(term)
   terminalScreen = termRef.value.querySelector('.xterm-screen')
   fitTerminal()
+  term.focus()
 
   resizeObserver = new ResizeObserver(() => {
     if (!fitAddon) return
